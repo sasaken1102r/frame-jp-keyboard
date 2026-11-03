@@ -102,6 +102,23 @@ test('pacer: other output waits until settleMs after non-ASCII text; non-ASCII i
   assert.equal(pacer.waitBefore('Enter', 200), 0);
 });
 
+test('pacer: non-ASCII text waits until settleMs after other output (US keymap -> temporary keymap)', () => {
+  let t = 0;
+  const pacer = createPacer({ now: () => t });
+  pacer.sent('かきくけこ');
+  t += 200;
+  assert.equal(pacer.waitBefore('a', 200), 0);
+  pacer.sent('a');
+  t += 10;
+  assert.equal(pacer.waitBefore('かきくけこ', 200), 190);
+  assert.equal(pacer.waitBefore('かきくけこ', 0), 0); // 0 turns waiting off
+  t += 190;
+  assert.equal(pacer.waitBefore('かきくけこ', 200), 0);
+  pacer.sent('かきくけこ');
+  t += 10;
+  assert.equal(pacer.waitBefore('です', 200), 0); // the last call was non-ASCII: no switch
+});
+
 test('pacer: past MAX_KEYMAP_CHARS characters since gamescope last freed its keycodes, non-ASCII text waits too', () => {
   let t = 0;
   const pacer = createPacer({ now: () => t });

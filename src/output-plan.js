@@ -161,6 +161,8 @@ export const planCalls = (ops, { buffered }) => {
  *   - a key-state call (chords) can switch gamescope back to the US keymap at once;
  *   - an ASCII character only takes the US-keymap shortcut once the temporary keys are freed.
  * Each of these is one more keymap change while the app may still be reading the keys of the commit.
+ * Likewise, non-ASCII text waits until `settleMs` after other output, so the switch to the temporary
+ * keymap does not catch US keys the app has not read yet.
  *
  * Non-ASCII calls in a row do not wait: within gamescope's 100 ms, the next call continues the
  * keycode order (next_keycode_index) and its keymap still holds the earlier characters, so a key the
@@ -182,6 +184,8 @@ export const planCalls = (ops, { buffered }) => {
  */
 export const createPacer = ({ now = () => performance.now() } = {}) => {
   let lastNonAsciiAt = -Infinity;
+  /** When the last other call (ASCII text, key names, chords: the US keymap) was made. */
+  let lastOtherAt = -Infinity;
   /** Characters typed with temporary keycodes since gamescope's last reset (an upper bound). */
   let assigned = 0;
   let resetMs = GAMESCOPE_RESET_MS;
@@ -201,8 +205,14 @@ export const createPacer = ({ now = () => performance.now() } = {}) => {
       resetMs = Math.max(settle, GAMESCOPE_RESET_MS);
       const elapsed = now() - lastNonAsciiAt;
       if (!isNonAsciiCall(call)) return Math.max(0, Math.ceil(settle - elapsed));
-      if (elapsed >= resetMs || !assigned) return 0;
-      return assigned + codePoints(call) > MAX_KEYMAP_CHARS ? Math.max(0, Math.ceil(resetMs - elapsed)) : 0;
+      // The other way round too: non-ASCII text right after other output switches to the temporary
+      // keymap, which has no meaning for the US keycodes just typed, so an app that reads them late
+      // drops them (seen on the headset: the "a" of "かきくけこ" + "a" + "かきくけこ" went missing).
+      let wait = lastOtherAt > lastNonAsciiAt ? settle - (now() - lastOtherAt) : 0;
+      if (elapsed < resetMs && assigned && assigned + codePoints(call) > MAX_KEYMAP_CHARS) {
+        wait = Math.max(wait, resetMs - elapsed);
+      }
+      return Math.max(0, Math.ceil(wait));
     },
     /**
      * Record a call right after it was made.
@@ -212,8 +222,11 @@ export const createPacer = ({ now = () => performance.now() } = {}) => {
      * pacer.sent('漢字')
      */
     sent: (call) => {
-      if (!isNonAsciiCall(call)) return;
       const t = now();
+      if (!isNonAsciiCall(call)) {
+        lastOtherAt = t;
+        return;
+      }
       if (t - lastNonAsciiAt >= resetMs) assigned = 0;
       assigned += codePoints(call);
       lastNonAsciiAt = t;
