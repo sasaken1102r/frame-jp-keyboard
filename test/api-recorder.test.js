@@ -42,7 +42,12 @@ test('calls are logged, forwarded unchanged, and uninstall restores the original
   assert.deepEqual(entries.map(({ dt, ...e }) => e), [
     { fn: 'VKM0.HandleVirtualKeyDown', by: 'ours', args: ['text:2:non-ascii', false] },
     { fn: 'VKM0.HandleVirtualKeyDown', by: 'stock', args: ['Enter', false], dismiss: false },
-    { fn: 'Input.ControllerKeyboardSendText', by: 'stock', args: ['text:1:ascii'] },
+    {
+      fn: 'Input.ControllerKeyboardSendText',
+      by: 'stock',
+      args: ['text:1:ascii'],
+      send: { exit: 'ControllerKeyboardSendText', chars: 1, nonAscii: false, gap: null, sinceNonAscii: null },
+    },
   ]);
   assert.ok(!JSON.stringify(entries).includes('かな'));
   rec.refresh(); // already wrapped: no double wrap
@@ -96,6 +101,40 @@ test('class methods are wrapped on the prototype (every instance) and IBus key e
   rec.uninstall();
   assert.equal(Manager.prototype.HandleVirtualKeyDown.__fjkWrapped, undefined);
   assert.equal(Context.prototype.process_key_event.__fjkWrapped, undefined);
+});
+
+test('exit calls log which exit, the size, non-ASCII and the gaps, never the text or the key', async () => {
+  const client = {
+    Input: { ControllerKeyboardSendText() {}, ControllerKeyboardSetKeyState() {} },
+    OpenVR: { Keyboard: { SendText() {} } },
+  };
+  const entries = [];
+  const rec = installApiRecorder({
+    getManagers: () => [],
+    isOurs: () => true,
+    onCall: (e) => entries.push(e),
+    extra: (label) => (label.startsWith('Input.') || label.startsWith('OpenVR.') ? { waited: 0, mode: 'minimal' } : undefined),
+    client,
+  });
+  client.Input.ControllerKeyboardSendText('漢字2025');
+  await new Promise((r) => setTimeout(r, 30));
+  client.Input.ControllerKeyboardSetKeyState(25, true);
+  client.OpenVR.Keyboard.SendText('ab');
+  const sends = entries.map((e) => e.send);
+  assert.deepEqual(sends.map(({ exit, chars, nonAscii }) => [exit, chars, nonAscii]), [
+    ['ControllerKeyboardSendText', 6, true],
+    ['SetKeyState', 0, false],
+    ['OpenVR.Keyboard.SendText', 2, false],
+  ]);
+  assert.equal(sends[0].gap, null);
+  assert.ok(sends[1].gap >= 25 && sends[1].sinceNonAscii >= 25);
+  assert.ok(sends[2].gap < 25 && sends[2].sinceNonAscii >= 25);
+  assert.deepEqual(entries[1].args, ['key', true]);
+  assert.equal(entries[0].waited, 0);
+  assert.equal(entries[0].mode, 'minimal');
+  const json = JSON.stringify(entries);
+  assert.ok(!json.includes('漢字') && !json.includes('"ab"'));
+  rec.uninstall();
 });
 
 test('read-only but configurable methods (Steam IBus prototypes) are wrapped and restored', () => {

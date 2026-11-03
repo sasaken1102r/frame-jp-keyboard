@@ -16,16 +16,19 @@ import { loadSettings, saveSettings } from './settings.js';
 import { createShift } from './shift.js';
 import {
   createOutput,
-  findVRStatusStore,
+  findSteamExports,
   getKeyboardPopupWindow,
   getWebpackRequire,
+  isSteamOverlayKey,
   missingPrerequisites,
   getKeyboardManagers,
   isOurCall,
+  ourSendInfo,
   releaseHeldKeys,
 } from './steam.js';
 import { createUpdater } from './update.js';
 import { mountOverlay } from './ui.js';
+import { createVrModeTracker } from './vr-mode.js';
 
 /* global __FJK_VERSION__ */
 const VERSION = typeof __FJK_VERSION__ === 'string' ? __FJK_VERSION__ : 'dev';
@@ -37,6 +40,8 @@ const LANG = globalThis.__fjkLang === 'en' ? 'en' : 'ja';
 const TICK_MS = 150;
 const PREREQ_POLL_MS = 1000;
 const PREREQ_TIMEOUT_MS = 180_000;
+/** Recorded calls that hand text or keys to the system (see api-recorder.js). */
+const EXIT_LABELS = new Set(['Input.ControllerKeyboardSendText', 'OpenVR.Keyboard.SendText', 'Input.ControllerKeyboardSetKeyState']);
 
 /**
  * Find where our overlay should sit: over the stock key panel (class "Layout_<name>"), or the popup
@@ -70,9 +75,29 @@ const install = () => {
   const modifiers = createModifiers();
   const direct = createComposer(() => settings);
   const compose = createComposer(() => settings);
+  /** The VR keyboard's mode (minimal / buffered), decided like Steam's (vr-mode.js). */
+  const vrMode = createVrModeTracker();
+  /**
+   * Read what Steam's mode decision needs about the keyboard's target.
+   * @param {string} key - The target's VR overlay key
+   * @returns {import('./vr-mode.js').VrTargetProbe} Values (null = could not read)
+   * @example
+   * probeVrTarget('valve.steam.gamepadui.main') // { inGamescope: true, steamOverlay: true }
+   */
+  const probeVrTarget = (key) => ({
+    inGamescope: typeof clientConfig?.IN_GAMESCOPE === 'boolean' ? clientConfig.IN_GAMESCOPE : null,
+    steamOverlay: isSteamOverlayKey(key),
+  });
+  /**
+   * The VR keyboard's mode right now.
+   * @returns {import('./vr-mode.js').VrModeDecision} Decision
+   * @example
+   * currentVrMode().buffered
+   */
+  const currentVrMode = () => vrMode.observe(statusStore?.VRKeyboardStatus, probeVrTarget);
   const output = createOutput(() => {
-    const status = statusStore?.VRKeyboardStatus;
-    return { buffered: !!status?.bIsOpen && !status.bMinimal, vrStatus: status };
+    const mode = currentVrMode();
+    return { buffered: mode.buffered, vrStatus: statusStore?.VRKeyboardStatus, settleMs: settings.nonAsciiSettleMs, mode };
   });
   /** @type {import('./composer.js').OutputOp[]|null} Debug capture: when set, output goes here instead of Steam. */
   let captured = null;
@@ -180,6 +205,8 @@ const install = () => {
   let overlayDoc = null;
   /** @type {{VRKeyboardStatus: {bIsOpen: boolean, bMinimal: boolean}}|null} */
   let statusStore = null;
+  /** @type {{IN_GAMESCOPE: boolean}|null} Steam's client configuration. */
+  let clientConfig = null;
   let wasOpen = false;
   let tickTimer;
   /**
@@ -605,9 +632,12 @@ const install = () => {
       }
       const status = statusStore?.VRKeyboardStatus;
       const open = status ? !!status.bIsOpen : !!doc;
+      // Looked at on every tick, so the mode is fixed close to when the keyboard opens, like Steam's.
+      const mode = currentVrMode();
       if (diagnostics) {
         // Every change of the VR keyboard's state, whoever's keyboard is shown.
-        const vrState = status ? `open=${!!status.bIsOpen} mode=${status.bMinimal ? 'minimal' : 'buffered'} target=${status.sOverlayKey || '-'} app=${status.unAppID} dispatch=${!!status.bDispatchEventsToSteamVR}` : 'no status';
+        const b = mode.basis;
+        const vrState = status ? `open=${!!status.bIsOpen} mode=${mode.buffered ? 'buffered' : 'minimal'} exit=${mode.exit} target=${status.sOverlayKey || '-'} app=${status.unAppID} minimalFlag=${b.bMinimal} dispatch=${b.dispatch} gamescope=${b.inGamescope ?? '?'} steamOverlay=${b.steamOverlay ?? '?'}` : 'no status';
         const state = `${vrState} popup=${doc ? 'yes' : 'no'} ours=${settings.enabled ? 'on' : 'off'}`;
         if (state !== lastVrState) log(`vr keyboard: ${state}`);
         lastVrState = state;
@@ -618,7 +648,7 @@ const install = () => {
         ime.discard();
         tracker.reset();
         overlay?.cancelGesture();
-        log(`keyboard opened${status ? ` (${status.bMinimal ? 'minimal' : 'buffered'} mode)` : ''}`);
+        log(`keyboard opened${status ? ` (${mode.buffered ? 'buffered' : 'minimal'} mode)` : ''}`);
       } else if (!open && wasOpen) {
         // The English word is committed (best effort: we notice the close after it happened);
         // the kana composition is discarded as before.
@@ -636,7 +666,18 @@ const install = () => {
   };
 
   /**
+   * The mode decision for the debug recorder: the mode, and the values it came from.
+   * @param {import('./vr-mode.js').VrModeDecision|undefined} mode - Decision
+   * @returns {object|null} Log fields (no text)
+   * @example
+   * modeFields(currentVrMode()) // { mode: 'minimal', expectedExit: 'ControllerKeyboardSendText', basis: {...} }
+   */
+  const modeFields = (mode) => (mode ? { mode: mode.buffered ? 'buffered' : 'minimal', expectedExit: mode.exit, basis: mode.basis } : null);
+
+  /**
    * State that decides where a HandleVirtualKeyDown call goes, for the debug recorder (no text).
+   * Calls that hand text or keys to the system (exits) get how long our output waited before them
+   * and the mode decision instead.
    * @param {string} label - Recorded method
    * @param {any} target - The object called (a VirtualKeyboardManager for VKM methods)
    * @param {unknown[]} args - Call arguments
@@ -645,11 +686,16 @@ const install = () => {
    * apiCallState('VKM0.HandleVirtualKeyDown', manager, ['Enter', false])
    */
   const apiCallState = (label, target, args) => {
+    if (EXIT_LABELS.has(label)) {
+      const ours = ourSendInfo();
+      // Our calls carry the decision they were planned with; stock calls get today's decision.
+      return { waited: ours ? ours.waited : null, ...modeFields(ours?.mode ?? currentVrMode()) };
+    }
     if (!label.endsWith('.HandleVirtualKeyDown')) return undefined;
     const status = statusStore?.VRKeyboardStatus;
     const state = {
       override: typeof target?.m_fnVROnTextEnteredOverride === 'function',
-      mode: status ? (status.bIsOpen ? (status.bMinimal ? 'minimal' : 'buffered') : 'closed') : '?',
+      mode: status ? (status.bIsOpen ? (currentVrMode().buffered ? 'buffered' : 'minimal') : 'closed') : '?',
       fjk: settings.enabled && !!overlay,
     };
     if (args[0] !== 'Enter') return state;
@@ -670,8 +716,9 @@ const install = () => {
    * start()
    */
   const start = () => {
-    statusStore = findVRStatusStore(getWebpackRequire());
+    ({ vrStatusStore: statusStore, clientConfig } = findSteamExports(getWebpackRequire()));
     if (!statusStore) warn('VRKeyboardStatus store not found; open/close tracking disabled');
+    if (!clientConfig) warn('Steam client config not found; the VR keyboard mode counts as in gamescope');
     api.state = 'running';
     if (diagnostics) {
       try {

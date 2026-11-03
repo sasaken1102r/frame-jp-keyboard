@@ -2,6 +2,7 @@
 // storage never stops the keyboard.
 import { DEFAULT_FLICK_THRESHOLD } from './flick.js';
 import { toMode } from './keyboard-state.js';
+import { DEFAULT_SETTLE_MS } from './output-plan.js';
 
 const STORAGE_KEY = 'fjk.settings';
 /**
@@ -22,6 +23,9 @@ const SETTINGS_VERSION = 2;
  * @property {boolean} predictions - Also show anthy's predictions (learned history) while typing
  * @property {boolean} suggestions - Show English word suggestions on the QWERTY keyboard
  * @property {boolean} autoCapitalize - Capitalize the first letter after . ! ? and a space, or a new line (off by default)
+ * @property {number} nonAsciiSettleMs - After committed non-ASCII text (kana, kanji), how long other output
+ *   (Enter, Backspace, arrows, Esc/Ctrl chords, ASCII letters) waits, so gamescope's temporary keymap
+ *   is not changed while the app still reads the text (see output-plan.js). 0 = no wait.
  * @property {boolean} debugRecorders - Log diagnostics (raw input, key gestures, Steam keyboard calls; never text). Takes effect on the next injection.
  * @property {boolean} updateCheck - Let the injector check GitHub for a new version at start and hourly
  *   (frame-update.sh's own cache limits the actual GitHub call to once a day). The indicator's forced
@@ -41,6 +45,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   predictions: true,
   suggestions: true,
   autoCapitalize: false,
+  nonAsciiSettleMs: DEFAULT_SETTLE_MS,
   debugRecorders: false,
   updateCheck: true,
   version: SETTINGS_VERSION,

@@ -2,7 +2,7 @@
 // objects or calls their public-ish methods; no Valve code is copied. Every lookup is by
 // unminified names (method names, m_ fields, string literals), and returns null when missing.
 import { log, warn } from './log.js';
-import { planCalls } from './output-plan.js';
+import { DEFAULT_SETTLE_MS, createPacer, planCalls } from './output-plan.js';
 
 /**
  * Gap between calls in buffered VR mode. The buffer component computes each insert from its last
@@ -18,8 +18,10 @@ const BUFFERED_CALL_GAP_MS = 40;
  * await sleep(50)
  */
 const sleep = (ms) => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
-/** True while our output is inside a HandleVirtualKeyDown call (tells our calls from stock ones). */
+/** True while our output is inside a HandleVirtualKeyDown call or a chord (tells our calls from stock ones). */
 let sending = false;
+/** @type {{waited: number, mode: object|undefined}|null} The call our output is making (for the debug recorder). */
+let currentSend = null;
 
 /**
  * Whether the current HandleVirtualKeyDown call comes from our keyboard (for the debug recorder).
@@ -28,6 +30,15 @@ let sending = false;
  * isOurCall() // false
  */
 export const isOurCall = () => sending;
+
+/**
+ * The call our output is making right now: how long it waited, and the mode it was planned for
+ * (for the debug recorder; no text).
+ * @returns {{waited: number, mode: object|undefined}|null} Null outside our calls
+ * @example
+ * ourSendInfo()?.waited // 0
+ */
+export const ourSendInfo = () => (sending ? currentSend : null);
 
 /**
  * Get every VirtualKeyboardManager (one per Steam UI window), in window order.
@@ -65,30 +76,79 @@ export const getWebpackRequire = () => {
 };
 
 /**
- * Find the store that exposes `VRKeyboardStatus` ({bIsOpen, bMinimal, sOverlayKey, ...}).
- * Only modules whose source mentions the getter are required, so no unrelated module runs.
- * @param {((id: string) => any) & {m: Record<string, Function>}|null} req - webpack require
- * @returns {{VRKeyboardStatus: {bIsOpen: boolean, bMinimal: boolean}}|null} The store, or null
- * @example
- * findVRStatusStore(getWebpackRequire())?.VRKeyboardStatus.bIsOpen
+ * What we look up in Steam's webpack modules: a marker in the module source, and a test for the
+ * export. Only modules whose source mentions a marker are required, so no unrelated module runs;
+ * the ones we look for are loaded at startup.
  */
-export const findVRStatusStore = (req) => {
-  if (!req) return null;
+const STEAM_EXPORTS = {
+  /** The store that exposes `VRKeyboardStatus` ({bIsOpen, bMinimal, sOverlayKey, ...}). */
+  vrStatusStore: {
+    marker: 'get VRKeyboardStatus()',
+    pick: (value) => 'VRKeyboardStatus' in value && typeof value.VRKeyboardStatus?.bIsOpen === 'boolean',
+  },
+  /** Steam's client configuration (IN_GAMESCOPE, PLATFORM, ...). */
+  clientConfig: {
+    marker: 'IN_GAMESCOPE:',
+    pick: (value) => typeof value.IN_GAMESCOPE === 'boolean',
+  },
+};
+
+/**
+ * Find the Steam objects of STEAM_EXPORTS in one pass over the webpack modules.
+ * @param {((id: string) => any) & {m: Record<string, Function>}|null} req - webpack require
+ * @returns {{vrStatusStore: {VRKeyboardStatus: {bIsOpen: boolean, bMinimal: boolean}}|null, clientConfig: {IN_GAMESCOPE: boolean}|null}}
+ *   The objects (null when not found)
+ * @example
+ * findSteamExports(getWebpackRequire()).vrStatusStore?.VRKeyboardStatus.bIsOpen
+ */
+export const findSteamExports = (req) => {
+  /** @type {Record<string, any>} */
+  const found = Object.fromEntries(Object.keys(STEAM_EXPORTS).map((name) => [name, null]));
+  if (!req) return found;
   for (const id of Object.keys(req.m)) {
+    const missing = Object.entries(STEAM_EXPORTS).filter(([name]) => !found[name]);
+    if (!missing.length) break;
     try {
-      if (!String(req.m[id]).includes('get VRKeyboardStatus()')) continue;
-      const exports = req(id);
-      for (const value of Object.values(exports ?? {})) {
-        if (value && typeof value === 'object' && 'VRKeyboardStatus' in value) {
-          const status = value.VRKeyboardStatus;
-          if (status && typeof status.bIsOpen === 'boolean') return value;
-        }
-      }
+      const source = String(req.m[id]);
+      const wanted = missing.filter(([, spec]) => source.includes(spec.marker));
+      if (!wanted.length) continue;
+      const values = Object.values(req(id) ?? {}).filter((value) => value && typeof value === 'object');
+      for (const [name, spec] of wanted) found[name] = values.find((value) => spec.pick(value)) ?? null;
     } catch {
       // Keep looking.
     }
   }
-  return null;
+  return found;
+};
+
+/**
+ * Whether a VR overlay key belongs to one of Steam's own windows: a Steam popup, or a browser view
+ * (store page, overlay browser) inside one. The same lookup Steam does before it decides whether
+ * the VR keyboard sends to SteamVR (see vr-mode.js).
+ * @param {string} key - VR overlay key
+ * @param {object} [scope=globalThis] - Where g_PopupManager and BrowserAndBackstackInstances live
+ * @returns {boolean|null} True or false, or null when Steam's objects are missing
+ * @example
+ * isSteamOverlayKey('valve.steam.gamepadui.main') // true
+ * isSteamOverlayKey('gamescope.gamescope-0.window.72') // false
+ */
+export const isSteamOverlayKey = (key, scope = globalThis) => {
+  if (!key) return false;
+  try {
+    const popups = scope.g_PopupManager;
+    if (typeof popups?.GetPopupForVROverlayKey !== 'function') return null;
+    if (popups.GetPopupForVROverlayKey(key)?.window) return true;
+    const views = scope.BrowserAndBackstackInstances;
+    if (typeof popups.GetPopups !== 'function' || !Array.isArray(views)) return null;
+    const owners = views.filter((view) => view?.strManualVROverlayKey === key).map((view) => view.m_browserView);
+    if (!owners.length) return false;
+    for (const popup of popups.GetPopups()) {
+      if (popup?.window && popup.childBrowserViews?.some((view) => owners.includes(view))) return true;
+    }
+    return false;
+  } catch {
+    return null;
+  }
 };
 
 /**
@@ -275,37 +335,53 @@ export const sendKeyEvents = (events) => {
 
 /**
  * Create the output function that delivers operations to the active VirtualKeyboardManager.
- * @param {() => {buffered: boolean, vrStatus?: object}} [getMode] - Reports whether the VR keyboard
- *   is in buffered mode, and the VRKeyboardStatus
+ *
+ * Every delivery runs in one queue, in order. In minimal mode the calls are paced (see
+ * output-plan.js's createPacer): after non-ASCII text, other output waits up to `settleMs`, so the
+ * app can read the keys of the commit before gamescope changes its keymap again. Buffered mode is
+ * not paced: each call there sends the VR keyboard's whole buffer (non-ASCII again) through
+ * OpenVR.Keyboard.SendText, so there is no ASCII shortcut to wait for, and gamescope's
+ * switch back to US after 100 ms is not on that path; its calls are spaced by BUFFERED_CALL_GAP_MS.
+ * Minimal mode is paced on both exits: when Steam sends it to SteamVR, gamescope still types the
+ * text with temporary keymaps (in parts of 7 bytes), and key-state calls still switch it to US.
+ * @param {() => {buffered: boolean, vrStatus?: object, settleMs?: number, mode?: object}} [getMode] -
+ *   Reports whether the VR keyboard is in buffered mode, the VRKeyboardStatus, the wait after
+ *   non-ASCII text (ms, 0 = off; default DEFAULT_SETTLE_MS) and the mode decision (for the recorder)
+ * @param {{now?: () => number}} [options] - Clock (ms), for tests
  * @returns {(ops: ({text: string}|{key: string})[]) => boolean} Queues the ops; false when nothing could be sent
  * @example
  * const send = createOutput();
  * send([{ text: 'あ' }, { key: 'Backspace' }]);
  */
-export const createOutput = (getMode = () => ({ buffered: false })) => {
-  /** Deliveries run one after another, so spaced (buffered) calls never interleave. */
+export const createOutput = (getMode = () => ({ buffered: false }), { now } = {}) => {
+  /** Deliveries run one after another, so spaced (buffered, paced) calls never interleave. */
   let queue = Promise.resolve();
+  const pacer = createPacer({ now });
 
   /**
    * Make the calls for one batch of operations.
    * @param {any} manager - VirtualKeyboardManager
    * @param {(string|{keys: [number, boolean][]})[]} calls - Strings for HandleVirtualKeyDown, and chords
-   * @param {boolean} buffered - Wait for the VR buffer component to re-render between calls
-   * @param {object|undefined} vrStatus - VRKeyboardStatus (for the Enter handler check)
+   * @param {{buffered: boolean, vrStatus?: object, settleMs?: number, mode?: object}} mode - From getMode
    * @returns {Promise<void>} Resolves when all calls are made
    * @example
-   * await deliver(manager, ['かんじ', 'Enter'], false, status)
+   * await deliver(manager, ['かんじ', 'Enter'], { buffered: false })
    */
-  const deliver = async (manager, calls, buffered, vrStatus) => {
+  const deliver = async (manager, calls, { buffered, vrStatus, settleMs = DEFAULT_SETTLE_MS, mode }) => {
     for (const [i, call] of calls.entries()) {
-      if (buffered && i > 0) await sleep(BUFFERED_CALL_GAP_MS);
-      if (typeof call === 'object') {
-        sendKeyEvents(call.keys);
-        continue;
+      let waited = 0;
+      if (buffered) {
+        if (i > 0) waited = BUFFERED_CALL_GAP_MS;
+      } else {
+        waited = pacer.waitBefore(call, settleMs);
       }
+      await sleep(waited);
       sending = true;
+      currentSend = { waited, mode };
       try {
-        if (call === 'Enter' && enterHookIsForeign(manager, vrStatus)) {
+        if (typeof call === 'object') {
+          sendKeyEvents(call.keys);
+        } else if (call === 'Enter' && enterHookIsForeign(manager, vrStatus)) {
           log("enter: sent past a Steam field's Enter handler (the keyboard types into another window)");
           manager.DispatchKeypress('Enter');
         } else {
@@ -313,6 +389,8 @@ export const createOutput = (getMode = () => ({ buffered: false })) => {
         }
       } finally {
         sending = false;
+        currentSend = null;
+        pacer.sent(call);
       }
     }
   };
@@ -324,10 +402,10 @@ export const createOutput = (getMode = () => ({ buffered: false })) => {
       warn(`no VirtualKeyboardManager; dropping ${ops.length} op(s)`);
       return false;
     }
-    const { buffered, vrStatus } = getMode();
-    const calls = planCalls(ops, { buffered });
+    const mode = getMode();
+    const calls = planCalls(ops, { buffered: mode.buffered });
     queue = queue
-      .then(() => deliver(manager, calls, buffered, vrStatus))
+      .then(() => deliver(manager, calls, mode))
       .catch((error) => warn('HandleVirtualKeyDown failed', error));
     return true;
   };

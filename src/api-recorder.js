@@ -11,6 +11,10 @@
 //     forward-key-event / delete-surrounding-text signals of contexts connected after install
 // and logs, per call: the method, who called (ours or stock), key names for special keys, and for
 // text only its length and class (ascii / non-ascii / mixed) — never the text or the typed key.
+// The three calls that hand text or keys to the system (the "exits": ControllerKeyboardSendText,
+// OpenVR.Keyboard.SendText, ControllerKeyboardSetKeyState) also get a `send` field: which exit,
+// the number of characters, whether any is non-ASCII, and the ms since the previous exit call and
+// since the previous non-ASCII one (to see how close gamescope gets its keymap changes).
 // Everything is forwarded unchanged; uninstall() puts the original functions back.
 
 /** Key names that are logged by name (they are not typed text). */
@@ -40,6 +44,19 @@ export const describe = (value) => {
   const ascii = chars.filter((c) => c.charCodeAt(0) < 0x80).length;
   const kind = ascii === chars.length ? 'ascii' : ascii === 0 ? 'non-ascii' : 'mixed';
   return `text:${chars.length}:${kind}`;
+};
+
+/**
+ * Describe text handed to an exit, without the text.
+ * @param {unknown} value - The text argument (anything else counts as no text)
+ * @returns {{chars: number, nonAscii: boolean}} Number of characters (code points) and whether any is non-ASCII
+ * @example
+ * describeSent('漢字2025') // { chars: 6, nonAscii: true }
+ */
+export const describeSent = (value) => {
+  if (typeof value !== 'string') return { chars: 0, nonAscii: false };
+  const chars = Array.from(value);
+  return { chars: chars.length, nonAscii: chars.some((c) => c.codePointAt(0) >= 0x80) };
 };
 
 /**
@@ -73,6 +90,32 @@ export const installApiRecorder = ({ getManagers, isOurs, onCall, extra = () => 
   /** Methods currently inside a wrapper (a bound instance method calling the prototype one logs once). */
   const busy = new Set();
   let last = performance.now();
+  /** Time of the last exit call, and of the last one with non-ASCII text (null = none yet). */
+  let lastExit = null;
+  let lastNonAscii = null;
+
+  /**
+   * The `send` field of an exit call (never throws, never holds text).
+   * @param {string} exit - Exit name
+   * @param {unknown} text - Text argument (undefined for key-state calls)
+   * @returns {object} Fields
+   * @example
+   * sendFields('ControllerKeyboardSendText', 'かな') // { exit, chars: 2, nonAscii: true, gap: 12, sinceNonAscii: 300 }
+   */
+  const sendFields = (exit, text) => {
+    const now = performance.now();
+    const { chars, nonAscii } = describeSent(text);
+    const fields = {
+      exit,
+      chars,
+      nonAscii,
+      gap: lastExit === null ? null : Math.round(now - lastExit),
+      sinceNonAscii: lastNonAscii === null ? null : Math.round(now - lastNonAscii),
+    };
+    lastExit = now;
+    if (nonAscii) lastNonAscii = now;
+    return fields;
+  };
 
   /**
    * Make a log entry (never throws).
@@ -145,11 +188,13 @@ export const installApiRecorder = ({ getManagers, isOurs, onCall, extra = () => 
    * @param {(args: unknown[]) => unknown[]} [options.mapArgs] - Argument describer (default: describe each)
    * @param {(result: unknown) => unknown} [options.mapResult] - Log after the (awaited) result, with this
    * @param {(args: unknown[]) => void} [options.beforeCall] - May replace arguments (e.g. wrap callbacks)
+   * @param {string} [options.exit] - Exit name: adds the `send` field
+   * @param {boolean} [options.exitText] - The exit's first argument is text
    * @returns {void}
    * @example
    * wrap(SteamClient.Input, 'ControllerKeyboardSendText', 'Input.SendText')
    */
-  const wrap = (target, name, label, { mapArgs = (a) => a.map(describe), mapResult, beforeCall } = {}) => {
+  const wrap = (target, name, label, { mapArgs = (a) => a.map(describe), mapResult, beforeCall, exit, exitText = false } = {}) => {
     const original = target?.[name];
     if (typeof original !== 'function' || original.__fjkWrapped) return;
     /**
@@ -164,6 +209,13 @@ export const installApiRecorder = ({ getManagers, isOurs, onCall, extra = () => 
       busy.add(name);
       try {
         const entry = entryFor(typeof label === 'function' ? label(this) : label, this ?? target, args, mapArgs);
+        if (entry && exit) {
+          try {
+            entry.send = sendFields(exit, exitText ? args[0] : undefined);
+          } catch {
+            // Log without it.
+          }
+        }
         if (!mapResult) emit(entry);
         try {
           beforeCall?.(args);
@@ -216,13 +268,14 @@ export const installApiRecorder = ({ getManagers, isOurs, onCall, extra = () => 
   };
 
   refresh();
-  wrap(client?.Input, 'ControllerKeyboardSendText', 'Input.ControllerKeyboardSendText');
+  wrap(client?.Input, 'ControllerKeyboardSendText', 'Input.ControllerKeyboardSendText', { exit: 'ControllerKeyboardSendText', exitText: true });
   // Only whether a modifier or another key moved, never which key (the log must not reveal typing).
   wrap(client?.Input, 'ControllerKeyboardSetKeyState', 'Input.ControllerKeyboardSetKeyState', {
     mapArgs: ([code, down]) => [Number(code) >= 100 && Number(code) <= 103 ? 'mod' : 'key', !!down],
+    exit: 'SetKeyState',
   });
   wrap(client?.Input, 'SetGamepadKeyboardText', 'Input.SetGamepadKeyboardText');
-  wrap(client?.OpenVR?.Keyboard, 'SendText', 'OpenVR.Keyboard.SendText');
+  wrap(client?.OpenVR?.Keyboard, 'SendText', 'OpenVR.Keyboard.SendText', { exit: 'OpenVR.Keyboard.SendText', exitText: true });
   wrap(client?.Browser, 'Paste', 'Browser.Paste');
 
   const context = ibus?._Prototypes?.IBusInputContext;
