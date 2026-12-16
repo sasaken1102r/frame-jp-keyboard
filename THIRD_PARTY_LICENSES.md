@@ -102,6 +102,33 @@ AGID の単語リストのそのほかの元（Moby Words と Moby の品詞デ�
 
 UKACD の許諾文にある「if The UK Advanced Cryptics Dictionary is used in a software package or redistributed in any form, ... the text of this document must be included verbatim」の「this document」が指す範囲（UKACD 配布物の README 全体か、この著作権段落のみか）は、原本（配布元のテキストファイル）を直接確認できておらず不確実。ただし AGID・SCOWL・aspell 等、UKACD を採録して配布している既知のプロジェクトはいずれもこの著作権段落のみを逐語で収録しており、本書もその慣行にならって、この段落を「this document」として逐語収録した。
 
+## 音声入力（ダウンロードして使うもの）
+
+音声入力を使う人の Frame が、はじめてマイクを押して「ダウンロード」を選んだときに取ってくる。置き場所は `~/.local/share/frame-jp-keyboard/voice/`。どのファイルも取得元と版を固定していて、SHA-256 が合わなければ使わない。キーボード本体のアーカイブ（`frame-jp-keyboard-<バージョン>.tar.gz`）には入っていない。
+
+### speech.cpp と ggml（実行ファイル。このリポジトリのリリースで配る）
+
+| | |
+|---|---|
+| もの | speech.cpp の実行ファイル `speech`（音声認識を動かす。ggml を静的にリンク） |
+| 元 | [nyosegawa/speech.cpp](https://github.com/nyosegawa/speech.cpp) 0.18.2（commit `cada7450294d428390737296067faa742cb79d5f`）。ggml は speech.cpp に入っているもの（[ggml-org/ggml](https://github.com/ggml-org/ggml)） |
+| ライセンス | speech.cpp: MIT。ggml: MIT |
+| 配り方 | `scripts/build-voice-runtime.sh` で Frame の上の Debian bookworm コンテナ（podman）でビルドし、このリポジトリの GitHub のリリース `voice-runtime-1` のアセット `frame-jp-keyboard-voice-runtime-1-aarch64.tar.gz` として配る。アーカイブには、それぞれの LICENSE の全文（`LICENSE.speech.cpp`、`LICENSE.ggml`）を一緒に入れている |
+| SHA-256 | アーカイブ: `9220f1d19639915804d0871c35baa7aa0c11d3b9b0a29eadbab8bee33507f927`（3,515,311 バイト） |
+
+### 音声認識のモデルと、声の区切りを見つけるモデル（このリポジトリでは配らない）
+
+次の 2 つは、使う人の Frame が Hugging Face から直接取ってくる。このリポジトリにもリリースにも入れていない（再配布していない）。ライセンスは、Hugging Face の API（`https://huggingface.co/api/models/<リポジトリ>`）のライセンスの項目と、それぞれのモデルカードで確かめた（2026-12-16）。
+
+| | 認識のモデル | 声の区切り（VAD） |
+|---|---|---|
+| ファイル | `cohere-transcribe-456M-v2.0-Q5_K.gguf` | `silero-vad-309K-v6.2-F32.gguf` |
+| 取得元 | [sakasegawa/cohere-transcribe-2.0-nano-GGUF](https://huggingface.co/sakasegawa/cohere-transcribe-2.0-nano-GGUF)（rev `4155e4a616703c5ca9c62e75b3fb73c12abaaecf`） | [sakasegawa/silero-vad-GGUF](https://huggingface.co/sakasegawa/silero-vad-GGUF)（rev `7fcb7aa2a70c312f8579fc987b3e1cdecf9321ca`） |
+| 取得元のライセンス | Apache-2.0 | MIT |
+| 元のモデル | Cohere Labs の [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)（Apache-2.0）を量子化したもの | [snakers4/silero-vad](https://github.com/snakers4/silero-vad) v6.2 の 16 kHz のモデル（MIT）を変換したもの |
+| 大きさ | 323,258,208 バイト | 1,238,624 バイト |
+| SHA-256 | `3d302912d2d61db4de9af715f36223272f968001694c5151c7d618ad4929614f` | `2fc312514e5fc4fa4ffd02b25c76a4853fa4130e8fb9777d01502183b01238cb` |
+
 ## 実行時に使うもの（同梱しない）
 
 以下は Steam Frame に最初から入っているものを実行時に呼び出すだけで、このプロジェクトには含めていない（再配布していない）。

@@ -1,6 +1,6 @@
 # frame-jp-keyboard
 
-Steam Frame の VR キーボードに、スマホでおなじみの**12 キーのフリック入力**、**かな漢字変換**、**英単語の候補つきの QWERTY** を重ねて表示する。Steam のファイルは書き換えない。Steam クライアントの中（SharedJSContext）に Chrome DevTools Protocol で JS を差し込んで動かす。
+Steam Frame の VR キーボードに、スマホでおなじみの**12 キーのフリック入力**、**かな漢字変換**、**英単語の候補つきの QWERTY**、**音声入力**を重ねて表示する。Steam のファイルは書き換えない。Steam クライアントの中（SharedJSContext）に Chrome DevTools Protocol で JS を差し込んで動かす。
 
 - 変換には、本体に入っている anthy（libanthy）を差し込み役（Python）から直接使う。IBus は使わないので、純正キーボードの状態には触らない。学習データ（`~/.anthy`）は純正キーボードと共有する。
 - 自作キーボードで足りないときは、いつでも純正キーボードに切り替えられる。
@@ -53,10 +53,11 @@ curl -fsSL https://frame.sasaken1102s.net | sh
 tar xzf frame-jp-keyboard-*.tar.gz
 cd frame-jp-keyboard
 ./install.sh              # 入れる・更新する（サービスを再起動して、その場で差し直す）
-./install.sh --uninstall  # 外す（そのあと Steam を再起動すると完全に純正に戻る）
+./install.sh --uninstall  # 外す（音声入力のファイルも消える。そのあと Steam を再起動すると完全に純正に戻る）
+./install.sh --remove-voice-model  # 音声入力のファイル（約 330 MB）だけ消す（キーボードは残る）
 ```
 
-- 置き場所: `~/.local/share/frame-jp-keyboard/`（bundle.js と差し込み役、更新用の frame-update.sh）、`~/.config/systemd/user/frame-jp-keyboard.service`、`~/.config/frame-jp-keyboard/install-args`（更新のときに使う）
+- 置き場所: `~/.local/share/frame-jp-keyboard/`（bundle.js と差し込み役、更新用の frame-update.sh。音声入力を使うと、その下の `voice/` にモデルなど）、`~/.config/systemd/user/frame-jp-keyboard.service`、`~/.config/frame-jp-keyboard/install-args`（更新のときに使う）
 - Steam が起動するたびに、サービスが自動で差し込む。
 
 ## 使い方
@@ -68,6 +69,7 @@ cd frame-jp-keyboard
 - **あA**: 日本語 ⇔ 英語。英語では、打っている単語がキーの上に出て、スペース・記号・⏎・候補のタップで確定する。
 - **☺記**: 記号のページ。
 - **esc・tab・ctrl・alt、コピー・貼り付け**: 英語の配列は PC と同じ並び（左上に esc、a の左に tab、左下に ctrl と alt、あA は space の右、その右に ← ↑ ↓ →）。ctrl・alt は押すと光り、次のキーと一緒に送られる（ctrl → c でコピーなど。もう一度押すと取り消し）。⇧ を押してから ← → を押すと Shift+矢印（選択）になる。切り取り・コピー・貼り付けのボタンは、英語では上の行、日本語では候補の下のバーにある（入力中は隠れる）。
+- **音声入力**: 更新の点の左のマイクを押して話し、「停止」→ 出た文を確かめて ⏎（確定）で入る。日本語と英語は自動で見分ける。はじめて使うときだけ、案内に従ってモデル（約 330 MB）を一度ダウンロードする（中止しても次は続きから）。「もう一度話す」でやり直し、「取消」で捨てる。録音中と確認中は、ほかのキーは効かない。
 - **閉じる・純正キーボードに戻す**: 左端の閉じるボタンと右端の「Steam ⌨」（日本語は候補の下のバー、英語・数字・記号は上の候補の行）。あA の長押しでも純正に戻る。自作に戻すときは右上の「あ」。自作キーボードを使っている間は、コントローラーのボタンは B（閉じる）など一部を除いて効かない（操作はレーザーで）。
 
 ## 更新
@@ -92,6 +94,7 @@ __fjk.settings.suggestions = true;   // 英語の QWERTY で単語の候補を�
 __fjk.settings.autoCapitalize = true; // 「. 」や改行のあとの最初の文字を自動で大文字にする（既定はオフ）
 __fjk.settings.updateCheck = true;   // 起動時と 1 時間ごとに更新を自動で確かめる（点のタップには関係ない）
 __fjk.settings.nonAsciiSettleMs = 200; // 日本語を確定した直後の ⏎・⌫・英字などを待たせる時間（ms、0 で待たない）
+__fjk.settings.voiceLanguage = 'auto'; // 音声入力の言語: 'auto'（自動で見分ける。既定）、'ja'、'en'
 __fjk.setEnabled(true);              // 自作キーボードのオン／オフ
 ```
 
@@ -125,6 +128,7 @@ __fjk.setEnabled(true);              // 自作キーボードのオン／オフ
 - 変換で選んだ候補は anthy が学習する（純正キーボードで変換したときと同じ）。候補を出すための変換（打つたびの自動変換）では学習しない。
 - 予測は anthy の機能で、前に確定した言葉しか出ない（スマホの IME のような辞書ベースの予測は無い）。
 - 更新を確かめるため、サービスが GitHub（`api.github.com`。更新するときは `github.com` とダウンロード先の `githubusercontent.com` も）に接続する。送るのは接続元の IP アドレスと curl の標準のヘッダだけで、入力した文字や本体・アカウントを識別する情報は送らない（最初の確認は、入れたあとの起動時）。入れるのは SHA256SUMS が付いていて、中身のハッシュが合うリリースだけ。SHA256SUMS は同じリリースに付けたもので、ダウンロードの破損を防ぐためのもの。署名ではないので、作者の GitHub アカウントが乗っ取られた場合までは防げない。更新では、リリースに入っている install.sh を実行する。表示の言語は `~/.steam/registry.vdf` の言語設定を読むだけで、書き換えない。Valve のサービスには接続しない。
+- 音声入力の声は、Frame の中だけで文字にする。音声は保存も送信もせず、聞き取った文字もログに出さない。ネットにつなぐのは、はじめのダウンロードのときだけ。取ってくるのは、認識のモデルと声の区切りを見つけるモデル（Hugging Face から、版を固定）と、それを動かす speech.cpp の実行ファイル（このリポジトリの GitHub のリリース `voice-runtime-1` から）。どれも SHA-256 が合うものだけを使う。ライセンスは `THIRD_PARTY_LICENSES.md`。
 - 英単語の一覧は 12dicts 6.0.2（Alan Beale）から作った（`data/12dicts-6.0.2/`、作り直しは `npm run words`）。使ったリストは AGID（Kevin Atkinson）に依存しているのでパブリックドメインではなく、AGID・WordNet 1.6・UK Advanced Cryptics Dictionary の著作権表示を残す条件つき（再配布・改変は自由）。全文は `THIRD_PARTY_LICENSES.md`。
 
 ## 開発
