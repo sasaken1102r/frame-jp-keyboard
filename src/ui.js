@@ -15,6 +15,12 @@
 // button, the update indicator and "Steam ⌨") and the 12-key flick pad on
 // the right, using the full height. QWERTY, numbers and symbols use the full width; the QWERTY and
 // number pages get a one-row English suggestion strip above the keys.
+//
+// Voice input (voice.js): a mic button left of the update indicator (kana bar / English strip).
+// While recording or confirming, the kana panel (top line, candidate area, bar) or the English strip
+// shows the voice state instead, and the keys are inert (⏎ commits while confirming). The download
+// prompt / progress / error cards and short notices sit over the candidate area, or over the left
+// part of the keys on the full-width pages.
 import { createCursorTracker } from './cursor-tracker.js';
 import { createInputRecorder } from './input-recorder.js';
 import { getFlickDirection, DIRECTIONS } from './flick.js';
@@ -42,6 +48,10 @@ const RELEASE_WAIT_MS = 25;
 const RELEASE_FLASH_MS = 220;
 /** Ignore mouse presses this soon after a touch, in case the platform also emits mouse events. */
 const MOUSE_AFTER_TOUCH_MS = 600;
+/** Level bars drawn while recording (voice.js keeps this many). */
+const VOICE_BARS = 28;
+/** Level bars in the English strip's mini waveform (the newest ones; fixed width, so the words keep room). */
+const STRIP_BARS = 14;
 
 /** Cell offsets of the flick guide, in key sizes. */
 const GUIDE_OFFSETS = Object.freeze({
@@ -110,6 +120,8 @@ const closest = (target, selector) => (typeof target?.closest === 'function' ? t
  * @property {(window: {press: number, entries: any[]}) => void} [onRecord] - Raw input around a press (temporary recorder)
  * @property {() => void} onUpdateTap - The update indicator dot was tapped (forces a check)
  * @property {(action: 'yes'|'no'|'dismiss') => void} onUpdateAction - A button in the update banner was pressed
+ * @property {(action: string) => void} [onVoice] - A voice input button was pressed: mic, stop, cancel, retry, or a
+ *   card button (later, download, abort, close, again, dismiss); see voice.js
  */
 
 /**
@@ -122,6 +134,7 @@ const closest = (target, selector) => (typeof target?.closest === 'function' ? t
  * @property {{text: string, caret: number}} [english] - English word being composed (QWERTY pages)
  * @property {import('./update.js').UpdateView} [update] - Update indicator state (see update.js)
  * @property {{ctrl: boolean, alt: boolean}} [modifiers] - Armed one-shot Ctrl / Alt (QWERTY and number pages)
+ * @property {import('./voice.js').VoiceView} [voice] - Voice input state (see voice.js; absent = no mic)
  */
 
 /**
@@ -206,15 +219,106 @@ export const mountOverlay = (doc, handlers) => {
     }
     return group;
   };
+  /**
+   * Create the voice input (mic) button, with the badge shown while the model is not downloaded.
+   * @returns {HTMLElement} The button
+   * @example
+   * makeMicButton()
+   */
+  const makeMicButton = () => {
+    const button = el(doc, 'div', 'fjk-mic');
+    const badge = el(doc, 'span', 'fjk-mic-badge');
+    badge.append(createIcon(doc, 'download'));
+    button.append(createIcon(doc, 'mic'), badge);
+    return button;
+  };
+  /**
+   * Create a voice button inside the kana panel or the English strip (handled like the other bar
+   * buttons: fires handlers.onVoice(action) on release).
+   * @param {string} action - Voice action (stop, cancel, retry)
+   * @param {string} [extraClass] - More classes
+   * @returns {{button: HTMLElement, label: HTMLElement}} The button and its label span
+   * @example
+   * makeVoiceButton('stop', 'fjk-vstop')
+   */
+  const makeVoiceButton = (action, extraClass = '') => {
+    const button = el(doc, 'div', `fjk-vbtn ${extraClass}`.trim());
+    button.dataset.voice = action;
+    if (action === 'stop') button.append(el(doc, 'span', 'fjk-vsquare'));
+    if (action === 'retry') button.append(createIcon(doc, 'mic'));
+    const label = el(doc, 'span', 'fjk-vlabel');
+    button.append(label);
+    return { button, label };
+  };
+  /**
+   * Create three dots that light up in turn ("the model is working"; CSS-only animation, still
+   * under prefers-reduced-motion).
+   * @returns {HTMLElement} The dots
+   * @example
+   * makeDots()
+   */
+  const makeDots = () => {
+    const dots = el(doc, 'span', 'fjk-vdots');
+    dots.setAttribute('aria-hidden', 'true');
+    dots.append(el(doc, 'span'), el(doc, 'span'), el(doc, 'span'));
+    return dots;
+  };
+  /**
+   * Create the "listening" line: a pulsing dot, the title (animated dots after it while
+   * transcribing) and the elapsed time.
+   * @returns {{head: HTMLElement, title: HTMLElement, elapsed: HTMLElement}} Elements
+   * @example
+   * makeRecordHead()
+   */
+  const makeRecordHead = () => {
+    const head = el(doc, 'div', 'fjk-vhead');
+    const title = el(doc, 'span', 'fjk-vtitle');
+    const elapsed = el(doc, 'span', 'fjk-velapsed');
+    head.append(el(doc, 'span', 'fjk-vdot'), title, makeDots(), elapsed);
+    return { head, title, elapsed };
+  };
   topline.append(preeditEl);
+  // Voice input in the top line: the words heard so far (recording) or a header (confirm, cards).
+  const vlineEl = el(doc, 'div', 'fjk-vline');
+  const vlineTextEl = el(doc, 'span', 'fjk-vline-text');
+  const vlineMetaEl = el(doc, 'span', 'fjk-vline-meta');
+  // Speech heard after the last words arrived (not written yet): dots after the words.
+  const vlinePendingEl = makeDots();
+  vlineEl.append(vlineTextEl, vlinePendingEl, vlineMetaEl);
+  topline.append(vlineEl);
   const closeEl = makeCloseButton();
   const updateEl = makeUpdateIndicator();
+  const micEl = makeMicButton();
   const kanaClipsEl = makeClipButtons();
   const kanaBar = el(doc, 'div', 'fjk-kbar fjk-btnrow');
-  kanaBar.append(closeEl, kanaClipsEl, el(doc, 'div', 'fjk-kbar-space'), updateEl, stockEl);
+  kanaBar.append(closeEl, kanaClipsEl, el(doc, 'div', 'fjk-kbar-space'), micEl, updateEl, stockEl);
+  // While recording the kana bar becomes 取消 (left) and 停止 (right).
+  const vbarEl = el(doc, 'div', 'fjk-kbar fjk-btnrow fjk-vbar');
+  const vbarCancel = makeVoiceButton('cancel');
+  const vbarStop = makeVoiceButton('stop', 'fjk-vstop');
+  vbarEl.append(vbarCancel.button, el(doc, 'div', 'fjk-kbar-space'), vbarStop.button);
   const candsEl = el(doc, 'div', 'fjk-cands');
   const placeholderEl = el(doc, 'div', 'fjk-placeholder');
-  leftEl.append(topline, candsEl, placeholderEl, kanaBar);
+  // The candidate area while recording (listening line, level bars, hint) or confirming (the words,
+  // もう一度話す, 取消).
+  const vpanelEl = el(doc, 'div', 'fjk-vpanel');
+  const vrecEl = el(doc, 'div', 'fjk-vrec');
+  const vrecHead = makeRecordHead();
+  const vlevelsEl = el(doc, 'div', 'fjk-vlevels');
+  const vlevelEls = Array.from({ length: VOICE_BARS }, () => el(doc, 'span', 'fjk-vlevel'));
+  vlevelsEl.append(...vlevelEls);
+  const vhintEl = el(doc, 'div', 'fjk-vhint');
+  vrecEl.append(vrecHead.head, vlevelsEl, vhintEl);
+  const vconfEl = el(doc, 'div', 'fjk-vconf');
+  const vtextEl = el(doc, 'div', 'fjk-vtext');
+  const vchipsEl = el(doc, 'div', 'fjk-vchips');
+  const vretry = makeVoiceButton('retry');
+  const vcancel = makeVoiceButton('cancel');
+  const vcommitHintEl = el(doc, 'span', 'fjk-vcommit-hint');
+  vchipsEl.append(vretry.button, vcancel.button, vcommitHintEl);
+  vconfEl.append(vtextEl, vchipsEl);
+  vpanelEl.append(vrecEl, vconfEl);
+  leftEl.append(topline, candsEl, placeholderEl, vpanelEl, kanaBar, vbarEl);
   const rightEl = el(doc, 'div', 'fjk-right');
   // Full-width pages: close on the left, the English word and suggestions in the middle, the
   // update indicator and "Steam ⌨" on the right (the same buttons as the kana bar).
@@ -227,10 +331,32 @@ export const mountOverlay = (doc, handlers) => {
   suggStockEl.title = 'Steam の純正キーボードに切り替え';
   const suggCloseEl = makeCloseButton();
   const suggUpdateEl = makeUpdateIndicator();
+  const suggMicEl = makeMicButton();
   // Cut / copy / paste, shown while no English word is being typed (the word and its suggestions
   // take the strip then).
   const clipsEl = makeClipButtons();
-  suggestEl.append(suggCloseEl, clipsEl, compEl, suggListEl, suggUpdateEl, suggStockEl);
+  // While recording or confirming, the strip shows only this: the listening line, the words, and
+  // 取消 / 停止 (recording) or もう一度話す / 取消 (confirm).
+  const vstripEl = el(doc, 'div', 'fjk-vstrip');
+  // Instead of "聞いています", the strip shows a small waveform between the dot and the time; the
+  // words stay in its aria-label.
+  const vstripHead = makeRecordHead();
+  vstripHead.head.classList.add('fjk-vhead-mini');
+  vstripHead.head.setAttribute('role', 'status');
+  const vstripLevelsEl = el(doc, 'span', 'fjk-vlevels-mini');
+  vstripLevelsEl.setAttribute('aria-hidden', 'true');
+  const vstripLevelEls = Array.from({ length: STRIP_BARS }, () => el(doc, 'span', 'fjk-vlevel'));
+  vstripLevelsEl.append(...vstripLevelEls);
+  vstripHead.title.replaceWith(vstripLevelsEl);
+  const vstripTextEl = el(doc, 'div', 'fjk-vstrip-text');
+  const vstripWordsEl = el(doc, 'span', 'fjk-vstrip-words');
+  const vstripPendingEl = makeDots();
+  vstripTextEl.append(vstripWordsEl, vstripPendingEl);
+  const vstripRetry = makeVoiceButton('retry');
+  const vstripCancel = makeVoiceButton('cancel');
+  const vstripStop = makeVoiceButton('stop', 'fjk-vstop');
+  vstripEl.append(vstripHead.head, vstripTextEl, vstripRetry.button, vstripCancel.button, vstripStop.button);
+  suggestEl.append(suggCloseEl, clipsEl, compEl, suggListEl, suggMicEl, suggUpdateEl, suggStockEl, vstripEl);
   const pagesEl = el(doc, 'div', 'fjk-pages');
   rightEl.append(suggestEl, pagesEl);
   mainEl.append(leftEl, rightEl);
@@ -238,10 +364,14 @@ export const mountOverlay = (doc, handlers) => {
   guide.hidden = true;
   const updateBanner = el(doc, 'div', 'fjk-update-banner');
   updateBanner.hidden = true;
+  // Voice cards (download prompt, progress, error) and short notices: over the candidate area on
+  // the kana page, over the left part of the keys on the full-width pages.
+  const voiceCard = el(doc, 'div', 'fjk-vcard');
+  voiceCard.hidden = true;
   const reenable = el(doc, 'div', 'fjk-reenable', 'あ');
   reenable.title = 'frame-jp-keyboard';
 
-  root.append(mainEl, guide, updateBanner);
+  root.append(mainEl, guide, updateBanner, voiceCard);
   shadow.append(style, root, reenable);
 
   /** @type {WeakMap<Element, KeyDef>} */
@@ -316,7 +446,8 @@ export const mountOverlay = (doc, handlers) => {
    * @property {HTMLElement|null} keyEl - Pressed key element
    * @property {KeyDef|null} def - Pressed key definition
    * @property {HTMLElement|null} barTarget - Candidate or button pressed on the panel
-   * @property {number} scroll0 - Candidate grid scroll position at the start
+   * @property {HTMLElement|null} scrollEl - What a drag on the panel scrolls (the candidate grid, or the voice words)
+   * @property {number} scroll0 - Its scroll position at the start
    * @property {string} dir - Current direction
    * @property {number|undefined} timer - Auto-repeat or long-press timer
    * @property {boolean} fired - Auto-repeat or long press already fired
@@ -505,16 +636,22 @@ export const mountOverlay = (doc, handlers) => {
     if (closest(target, '.fjk-candbar')) {
       cancelGesture();
       const barTarget = closest(target, '.fjk-cand') ?? closest(target, '.fjk-sugg') ?? closest(target, '.fjk-close')
-        ?? closest(target, '.fjk-clip') ?? closest(target, '.fjk-update') ?? closest(target, '.fjk-stock');
-      gesture = { ...base, kind: 'bar', keyEl: null, def: null, barTarget, scroll0: candsEl.scrollTop };
+        ?? closest(target, '.fjk-clip') ?? closest(target, '.fjk-update') ?? closest(target, '.fjk-stock')
+        ?? closest(target, '.fjk-mic') ?? closest(target, '.fjk-vbtn');
+      // A drag scrolls the candidate grid, or the voice words while confirming (when pressed on them).
+      const scrollEl = closest(target, '.fjk-vtext') ? vtextEl : candsEl;
+      gesture = { ...base, kind: 'bar', keyEl: null, def: null, barTarget, scrollEl, scroll0: scrollEl.scrollTop };
       barTarget?.classList.add('fjk-pressed');
       return true;
     }
     const keyEl = closest(target, '.fjk-key');
     const def = keyEl ? keyDefs.get(keyEl) : undefined;
     if (!keyEl || !def) return false;
+    // Recording or confirming voice input: the keys do nothing, except ⏎ (確定) while confirming.
+    const voice = current?.voice;
+    if (voice?.keysInert && !(def.id === 'enter' && voice.enterLabel)) return false;
     cancelGesture();
-    gesture = { ...base, kind: 'key', keyEl, def, barTarget: null, scroll0: 0 };
+    gesture = { ...base, kind: 'key', keyEl, def, barTarget: null, scrollEl: null, scroll0: 0 };
     keyEl.classList.add('fjk-pressed');
     if (hasFlickGuide(def)) showGuide(keyEl, def);
     const g = gesture;
@@ -548,7 +685,7 @@ export const mountOverlay = (doc, handlers) => {
   const moveGesture = (x, y) => {
     if (!gesture) return;
     if (gesture.kind === 'bar') {
-      candsEl.scrollTop = gesture.scroll0 - (y - gesture.y0);
+      if (gesture.scrollEl) gesture.scrollEl.scrollTop = gesture.scroll0 - (y - gesture.y0);
       if (Math.hypot(x - gesture.x0, y - gesture.y0) >= BAR_TAP_SLOP) gesture.barTarget?.classList.remove('fjk-pressed');
       return;
     }
@@ -596,6 +733,8 @@ export const mountOverlay = (doc, handlers) => {
       else if (barTarget.classList.contains('fjk-stock')) handlers.onAction('stock');
       else if (barTarget.classList.contains('fjk-update')) handlers.onUpdateTap();
       else if (barTarget.classList.contains('fjk-clip')) handlers.onAction(barTarget.dataset.action);
+      else if (barTarget.classList.contains('fjk-mic')) handlers.onVoice?.('mic');
+      else if (barTarget.classList.contains('fjk-vbtn')) handlers.onVoice?.(barTarget.dataset.voice);
       else if (barTarget.classList.contains('fjk-sugg')) handlers.onSuggestion(Number(barTarget.dataset.index));
       else handlers.onCandidate(Number(barTarget.dataset.index));
       return;
@@ -872,6 +1011,180 @@ export const mountOverlay = (doc, handlers) => {
     }
   };
 
+  /**
+   * Set an element's text only when it changed.
+   * @param {HTMLElement} node - Element
+   * @param {string} text - Text
+   * @returns {void}
+   * @example
+   * setText(vtextEl, '今日は。')
+   */
+  const setText = (node, text) => {
+    if (node.textContent !== text) node.textContent = text;
+  };
+
+  /** Last rendered voice card, to avoid rebuilding its buttons when nothing changed. */
+  let renderedCard = '';
+  /** The voice card shows a notice (no buttons): a tap anywhere on it closes it. */
+  let cardIsNotice = false;
+  bindTap(voiceCard, () => {
+    if (cardIsNotice) handlers.onVoice?.('dismiss');
+  });
+
+  /**
+   * Draw a voice card (download prompt / progress / error) or a short notice (ready, recording error).
+   * @param {import('./voice.js').VoiceCard|null} card - Card, or null
+   * @param {boolean} kana - The kana page is shown (the ready notice points down to the mic there)
+   * @returns {void}
+   * @example
+   * renderVoiceCard({ kind: 'notice', title: 'マイクを使えませんでした', actions: [] }, true)
+   */
+  const renderVoiceCard = (card, kana) => {
+    voiceCard.hidden = !card;
+    cardIsNotice = !!card && card.actions.length === 0;
+    const key = card ? JSON.stringify([card, kana]) : '';
+    if (key === renderedCard) return;
+    renderedCard = key;
+    voiceCard.replaceChildren();
+    voiceCard.className = card ? `fjk-vcard fjk-vcard-${card.kind}` : 'fjk-vcard';
+    if (!card) return;
+    if (card.kind === 'ready') {
+      const check = el(doc, 'div', 'fjk-vcard-check');
+      check.append(createIcon(doc, 'check'));
+      voiceCard.append(check);
+    }
+    voiceCard.append(el(doc, 'div', `fjk-vcard-title${card.danger ? ' fjk-vcard-danger' : ''}`, card.title));
+    if (card.kind === 'downloading') {
+      const track = el(doc, 'div', 'fjk-vprogress');
+      const fill = el(doc, 'div', 'fjk-vprogress-fill');
+      fill.style.width = `${Math.round((card.progress ?? 0) * 1000) / 10}%`;
+      track.append(fill);
+      const numbers = el(doc, 'div', 'fjk-vcard-numbers');
+      numbers.append(el(doc, 'span', 'fjk-vcard-done', card.progressText ?? ''), el(doc, 'span', 'fjk-vcard-left', card.remaining ?? ''));
+      voiceCard.append(track, numbers);
+    }
+    const body = !kana && card.bodyQwerty ? card.bodyQwerty : card.body;
+    if (body) voiceCard.append(el(doc, 'div', 'fjk-vcard-body', body));
+    if (card.meta) voiceCard.append(el(doc, 'div', 'fjk-vcard-meta', card.meta));
+    if (card.hint) voiceCard.append(el(doc, 'div', 'fjk-vcard-meta', card.hint));
+    if (card.actions.length) {
+      const actions = el(doc, 'div', 'fjk-vcard-actions');
+      for (const action of card.actions) {
+        const button = el(doc, 'div', `fjk-vcard-btn${action.primary ? ' fjk-vcard-primary' : ''}`, action.label);
+        bindTap(button, () => handlers.onVoice?.(action.id));
+        actions.append(button);
+      }
+      voiceCard.append(actions);
+    }
+  };
+
+  /** The confirmed words last scrolled to their end (null = not confirming). */
+  let shownConfirm = null;
+
+  /**
+   * Draw voice input: the mic buttons, the recording / confirm takeover of the kana panel or the
+   * English strip, and the cards (see voice.js for the state machine).
+   * @param {import('./voice.js').VoiceView|undefined} voice - Voice state (absent = no mic)
+   * @param {{kana: boolean, typing: boolean, micShown: boolean}} where - Page and typing state
+   * @returns {void}
+   * @example
+   * renderVoice(voiceView, { kana: true, typing: false, micShown: true })
+   */
+  const renderVoice = (voice, { kana, typing, micShown }) => {
+    const v = voice?.available ? voice : null;
+    for (const mic of [micEl, suggMicEl]) {
+      mic.hidden = !v || !micShown;
+      if (!v) continue;
+      mic.classList.toggle('fjk-mic-rec', v.mic.state === 'rec');
+      mic.classList.toggle('fjk-mic-open', v.mic.state === 'open');
+      mic.classList.toggle('fjk-mic-missing', v.mic.badge);
+      if (mic.title !== v.mic.label) {
+        mic.title = v.mic.label;
+        mic.setAttribute('aria-label', v.mic.label);
+      }
+    }
+    const rec = v?.recording ?? null;
+    const conf = v?.confirm ?? null;
+    const takeover = !!(rec || conf);
+    root.classList.toggle('fjk-voice-dim', !!v?.keysDim);
+    // The card steps aside while something is typed (the download goes on), like the indicator.
+    const card = v && !typing && !takeover ? v.card : null;
+    renderVoiceCard(card, kana);
+    // Kana page: the candidate area, the top line and the bar.
+    leftEl.classList.toggle('fjk-voicing', takeover);
+    vpanelEl.hidden = !takeover;
+    vrecEl.hidden = !rec;
+    vconfEl.hidden = !conf;
+    kanaBar.hidden = !!rec;
+    vbarEl.hidden = !rec;
+    const showLine = takeover || (!!card && card.kind !== 'notice' && card.kind !== 'ready');
+    vlineEl.hidden = !showLine;
+    root.classList.toggle('fjk-vline-on', showLine);
+    vlineEl.classList.toggle('fjk-vline-header', !rec);
+    if (showLine) {
+      setText(vlineTextEl, rec ? rec.text : conf ? conf.title : v.header);
+      setText(vlineMetaEl, conf ? conf.duration : '');
+    }
+    vlinePendingEl.hidden = !rec?.pending;
+    vstripPendingEl.hidden = !rec?.pending;
+    if (!conf) shownConfirm = null;
+    // English strip.
+    suggestEl.classList.toggle('fjk-voicing', takeover);
+    vstripHead.head.hidden = !rec;
+    vstripRetry.button.hidden = !conf;
+    vstripStop.button.hidden = !rec;
+    if (rec) {
+      for (const head of [vrecHead, vstripHead]) {
+        setText(head.title, rec.title);
+        setText(head.elapsed, rec.elapsed);
+        head.head.classList.toggle('fjk-vstopping', rec.stopping);
+      }
+      vrecEl.classList.toggle('fjk-vstopping', rec.stopping);
+      if (vstripHead.head.getAttribute('aria-label') !== rec.title) vstripHead.head.setAttribute('aria-label', rec.title);
+      /**
+       * Set the bar heights from the newest levels.
+       * @param {HTMLElement[]} bars - Bar elements, oldest first
+       * @param {number} min - Height of a silent bar in px
+       * @param {number} range - Extra height of a full bar in px
+       * @returns {void}
+       * @example
+       * drawLevels(vlevelEls, 4, 52)
+       */
+      const drawLevels = (bars, min, range) => {
+        rec.levels.slice(-bars.length).forEach((level, i) => {
+          const height = `${Math.round(min + level * range)}px`;
+          if (bars[i].style.height !== height) bars[i].style.height = height;
+        });
+      };
+      drawLevels(vlevelEls, 4, 52);
+      drawLevels(vstripLevelEls, 3, 19);
+      setText(vhintEl, rec.hint);
+      setText(vbarCancel.label, rec.cancel);
+      setText(vbarStop.label, rec.stop);
+      setText(vstripCancel.label, rec.cancel);
+      setText(vstripStop.label, rec.stop);
+      vbarStop.button.classList.toggle('fjk-vdisabled', rec.stopping);
+      vstripStop.button.classList.toggle('fjk-vdisabled', rec.stopping);
+      setText(vstripWordsEl, rec.text);
+    }
+    // While recording, the end of the words stays in view (the newest utterance); see styles.js.
+    vstripTextEl.classList.toggle('fjk-vtail', !!rec);
+    if (conf) {
+      setText(vtextEl, conf.text);
+      // Just opened (or new words): show the end of the words; a drag scrolls back up.
+      if (shownConfirm !== conf.text) {
+        shownConfirm = conf.text;
+        vtextEl.scrollTop = vtextEl.scrollHeight;
+      }
+      setText(vretry.label, conf.retry);
+      setText(vcancel.label, conf.cancel);
+      setText(vcommitHintEl, conf.hint);
+      setText(vstripWordsEl, conf.text);
+      setText(vstripRetry.label, conf.retry);
+      setText(vstripCancel.label, conf.cancel);
+    }
+  };
+
   /** Last rendered suggestion strip. */
   let renderedSuggestions = '';
 
@@ -1009,6 +1322,9 @@ export const mountOverlay = (doc, handlers) => {
     kanaClipsEl.hidden = kanaComposing;
     updateEl.hidden = !indicatorShown;
     suggUpdateEl.hidden = !indicatorShown;
+    // The mic steps aside the same way (and is absent with an injector too old for voice input).
+    renderVoice(state.voice, { kana: split, typing: !indicatorShown, micShown: indicatorShown });
+    const voiceEnter = state.voice?.enterLabel ?? null;
     root.classList.toggle('fjk-composing', composing);
     for (const key of buildPage(state.page).keys) {
       const { def, el: keyEl } = key;
@@ -1017,8 +1333,8 @@ export const mountOverlay = (doc, handlers) => {
           if (state.page === 'kana') setLabel(key, view.phase === 'converting' ? '次候補' : composing ? '変換' : '空白');
           break;
         case 'enter':
-          setLabel(key, composing ? '確定' : '⏎');
-          keyEl.classList.toggle('fjk-accent', composing);
+          setLabel(key, voiceEnter ?? (composing ? '確定' : '⏎'));
+          keyEl.classList.toggle('fjk-accent', composing || !!voiceEnter);
           break;
         case 'mode':
           keyEl.dataset.mode = mode;

@@ -10,7 +10,8 @@
 //   kana page: composition panel 336 px | gap 6 px | flick pad 504 px
 //     flick pad columns (weights 1 : 1.35 : 1.35 : 1.35 : 1, 3 px gaps): 80.7 / 109 / 109 / 109 / 80.7 px
 //     composition panel: preedit line 30 px, the candidate grid (35 px rows, 4 px gaps: 4 rows), then
-//     a 36 px bar with the close button, the update indicator and "Steam ⌨" (32 px tall targets)
+//     a 36 px bar with the close button, cut / copy / paste, the mic, the update indicator and
+//     "Steam ⌨" (32 px tall targets)
 //   QWERTY and numbers: full width 846 px; suggestion strip 36 px + gap 3 px, then 4 key rows of
 //     46.25 px (3 px gaps)
 //   symbols (記号): full width, 4 x 56 px rows (8 symbols per row need the width)
@@ -189,13 +190,15 @@ export const OVERLAY_CSS = `
   border: 1px solid var(--side-edge); background: var(--side); color: #c7ccd3; font-size: 14px; cursor: pointer;
 }
 .fjk-clip.fjk-pressed { background: var(--pressed); color: var(--text); }
-/* The kana bar is narrow (326 px inside): icon buttons, 42 px wide, and slightly smaller neighbours. */
+/* The kana bar is narrow (326 px inside): icon buttons, 36 px wide (room for the mic), and slightly
+   smaller neighbours. "Steam ⌨" may shrink (clipped) rather than push past the panel with a wider font. */
 .fjk-kbar { gap: 4px; }
-.fjk-kbar .fjk-clips { margin-left: 4px; gap: 4px; }
+.fjk-kbar .fjk-clips { margin-left: 0; gap: 4px; }
 .fjk-clip .fjk-icon { width: 22px; height: 22px; }
-.fjk-kbar .fjk-clip { width: 42px; }
-.fjk-kbar .fjk-close, .fjk-kbar .fjk-update { flex: 0 0 44px; width: 44px; }
-.fjk-kbar .fjk-stock { padding: 0 9px; font-size: 13px; }
+.fjk-kbar .fjk-clip { width: 36px; }
+.fjk-kbar .fjk-close { flex: 0 0 42px; width: 42px; }
+.fjk-kbar .fjk-update { flex: 0 0 32px; width: 32px; }
+.fjk-kbar .fjk-stock { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; padding: 0 6px; font-size: 13px; }
 /* The banner (checking / confirm / manual / error): just above the kana bar on the kana page,
    under the strip's right end (where the indicator is) on the full-width pages. */
 .fjk-update-banner {
@@ -211,6 +214,138 @@ export const OVERLAY_CSS = `
   background: var(--key); border: 1px solid var(--key-edge); color: var(--text); cursor: pointer;
 }
 .fjk-update-btn.fjk-update-yes { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 700; }
+
+/* Voice input (voice.js, ui.js's renderVoice). The mic: left of the update indicator, in the kana bar
+   and the English strip; red while recording, an accent outline while a voice card is open, and a
+   small download badge while the model is not downloaded. */
+.fjk-mic { position: relative; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #c7ccd3; }
+.fjk-btnrow .fjk-mic {
+  flex: 0 0 52px; width: 52px; height: 32px; align-self: center; border-radius: 8px;
+  border: 1px solid var(--side-edge); background: var(--side);
+}
+.fjk-kbar .fjk-mic { flex: 0 0 36px; width: 36px; }
+.fjk-mic .fjk-icon { width: 22px; height: 22px; }
+.fjk-mic.fjk-pressed { background: var(--pressed); color: var(--text); }
+.fjk-mic.fjk-mic-open { border-color: var(--accent); color: var(--accent); }
+.fjk-mic.fjk-mic-rec { background: #b3261e; border-color: #e0574b; color: #fff; }
+.fjk-mic-badge {
+  display: none; position: absolute; top: -5px; right: -5px; width: 15px; height: 15px; border-radius: 50%;
+  background: var(--accent); color: var(--accent-text); align-items: center; justify-content: center;
+}
+.fjk-mic.fjk-mic-missing .fjk-mic-badge { display: flex; }
+.fjk-mic-badge .fjk-icon { width: 11px; height: 11px; stroke-width: 3.4; }
+/* Recording / confirm on the kana page: the candidate area, the top line and the bar change. */
+.fjk-left.fjk-voicing .fjk-cands, .fjk-left.fjk-voicing .fjk-placeholder,
+.fjk-root.fjk-vline-on .fjk-preedit { display: none; }
+.fjk-vline {
+  flex: 1 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; gap: 8px; padding: 0 4px;
+  overflow: hidden; white-space: nowrap; font-size: 18px;
+}
+.fjk-vline { justify-content: flex-end; } /* recording: the newest words stay in view, older ones are cut at the left */
+.fjk-vline-text { flex: 0 0 auto; }
+.fjk-vline.fjk-vline-header { justify-content: flex-start; }
+.fjk-vline.fjk-vline-header { font-size: 13px; color: var(--dim); }
+.fjk-vline.fjk-vline-header .fjk-vline-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fjk-vline-meta { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.fjk-vpanel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; padding: 6px 6px 0; overflow: hidden; }
+.fjk-vrec, .fjk-vconf { display: flex; flex-direction: column; min-height: 0; }
+.fjk-vconf { flex: 1 1 0; gap: 8px; padding-bottom: 6px; }
+.fjk-vhead { display: flex; align-items: center; gap: 7px; font-size: 14px; white-space: nowrap; }
+.fjk-vtitle { flex: 0 0 auto; }
+.fjk-velapsed { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+.fjk-vdot { flex: 0 0 9px; width: 9px; height: 9px; border-radius: 50%; background: #e0574b; animation: fjk-pulse 1.2s ease-in-out infinite; }
+.fjk-vstopping .fjk-vdot { animation: none; background: var(--dim); }
+/* "The model is working": three dots lit in turn (CSS only; still with reduced motion). After the
+   title while transcribing, and after the words while speech waits to be written (pending). */
+.fjk-vdots { flex: 0 0 auto; display: inline-flex; align-items: center; align-self: center; gap: 3px; margin-left: 4px; }
+.fjk-vdots > span {
+  width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: 0.25;
+  animation: fjk-vdots 1.2s ease-in-out infinite;
+}
+.fjk-vdots > span:nth-child(2) { animation-delay: 0.2s; }
+.fjk-vdots > span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes fjk-vdots { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .fjk-vdots > span { animation: none; opacity: 0.7; } }
+.fjk-vhead .fjk-vdots { display: none; }
+.fjk-vhead.fjk-vstopping .fjk-vdots { display: inline-flex; }
+/* After 停止 the waveform stands still, dimmed; the strip shows the dots in its place. */
+.fjk-vrec.fjk-vstopping .fjk-vlevels { opacity: 0.35; }
+.fjk-vhead-mini.fjk-vstopping .fjk-vlevels-mini { display: none; }
+/* Same width as the 14 bars (14 x 4 px + 13 x 2 px), so the words beside them do not move. */
+.fjk-vhead-mini .fjk-vdots { width: 82px; margin-left: 0; justify-content: center; }
+@keyframes fjk-pulse { 50% { opacity: 0.3; } }
+.fjk-vlevels { flex: 0 0 60px; margin: 8px 0; display: flex; align-items: center; justify-content: center; gap: 3px; }
+.fjk-vlevel { flex: 0 0 5px; width: 5px; height: 4px; border-radius: 3px; background: #e8eaed; transition: height 90ms linear; }
+.fjk-vhint { font-size: 12px; line-height: 1.55; color: var(--dim); }
+/* The words fill the rest of the candidate area; longer text scrolls (a laser drag, like the
+   candidate grid: see ui.js's moveGesture), starting at the end. */
+.fjk-vtext {
+  flex: 0 1 auto; min-height: 0; overflow: hidden; padding: 6px 9px; border-radius: 8px; background: #24262a;
+  border: 1px solid #3c4043; font-size: 15px; line-height: 1.45; color: var(--text);
+}
+.fjk-vchips { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
+.fjk-vbtn {
+  flex: 0 0 auto; height: 30px; padding: 0 10px; display: flex; align-items: center; justify-content: center; gap: 5px;
+  border-radius: 8px; border: 1px solid var(--side-edge); background: var(--side); color: #e8eaed;
+  font-size: 13px; white-space: nowrap; cursor: pointer;
+}
+.fjk-vbtn .fjk-icon { width: 16px; height: 16px; }
+.fjk-vbtn.fjk-pressed { background: var(--pressed); color: var(--text); }
+.fjk-btnrow .fjk-vbtn { height: 32px; align-self: center; padding: 0 14px; font-size: 14px; }
+.fjk-vbtn.fjk-vstop { min-width: 100px; background: #b3261e; border-color: #e0574b; color: #fff; font-weight: 700; }
+.fjk-vbtn.fjk-vstop.fjk-pressed { background: #8c1d18; }
+.fjk-vbtn.fjk-vdisabled { opacity: 0.45; }
+.fjk-vsquare { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
+.fjk-vcommit-hint { flex: 1 1 auto; min-width: 0; text-align: right; font-size: 11px; color: var(--dim); white-space: nowrap; }
+/* Keys while recording: dimmed (and inert, see ui.js's startGesture). */
+.fjk-root.fjk-voice-dim .fjk-pages { opacity: 0.4; }
+/* Recording / confirm on the full-width pages: the strip shows only the voice line. */
+.fjk-suggest.fjk-voicing > :not(.fjk-vstrip) { display: none !important; }
+.fjk-suggest:not(.fjk-voicing) > .fjk-vstrip { display: none; }
+.fjk-vstrip { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.fjk-vstrip .fjk-vhead { flex: 0 0 auto; padding: 0 6px; }
+/* Mini waveform in the strip (in place of "聞いています"): 14 bars, fixed width. */
+.fjk-vlevels-mini { flex: 0 0 auto; height: 24px; display: flex; align-items: center; gap: 2px; }
+.fjk-vlevels-mini .fjk-vlevel { flex: 0 0 4px; width: 4px; height: 3px; border-radius: 2px; }
+.fjk-vstrip-text {
+  flex: 1 1 0; min-width: 0; height: 32px; line-height: 30px; padding: 0 10px; border-radius: 8px;
+  background: #202124; border: 1px solid #2f3236; font-size: 17px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Recording: the newest words stay in view; the start is cut at the left. */
+.fjk-vstrip-text.fjk-vtail { display: flex; justify-content: flex-end; text-overflow: clip; }
+.fjk-vstrip-words { flex: 0 0 auto; }
+/* Voice cards (download prompt, progress, error) over the left part of the keys, or over the
+   candidate area on the kana page; short notices (ready, a recording error) use the same place. */
+.fjk-vcard {
+  position: absolute; z-index: 4; left: 4px; top: 42px; bottom: 3px; width: 336px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 6px; overflow: hidden; border-radius: 10px;
+  background: #24262a; border: 1px solid #3c4043; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); color: var(--text);
+}
+.fjk-split .fjk-vcard { top: 35px; bottom: 46px; }
+.fjk-vcard-title { font-size: 15px; font-weight: 700; line-height: 1.3; }
+.fjk-vcard-danger { color: #f6aea9; }
+.fjk-vcard-body { font-size: 12px; line-height: 1.5; color: #e8eaed; }
+.fjk-vcard-meta { font-size: 11px; line-height: 1.4; color: var(--dim); }
+.fjk-vprogress { flex: 0 0 7px; height: 7px; border-radius: 4px; background: #3b3e43; overflow: hidden; }
+.fjk-vprogress-fill { height: 100%; border-radius: 4px; background: var(--accent); }
+.fjk-vcard-numbers { display: flex; font-size: 12px; font-variant-numeric: tabular-nums; }
+.fjk-vcard-done { flex: 1 1 auto; }
+.fjk-vcard-left { color: var(--dim); }
+.fjk-vcard-actions { margin-top: auto; display: flex; gap: 6px; justify-content: flex-end; }
+.fjk-vcard-btn {
+  flex: 0 0 auto; height: 30px; min-width: 64px; padding: 0 12px; display: flex; align-items: center;
+  justify-content: center; border-radius: 8px; background: var(--side); border: 1px solid var(--side-edge);
+  color: #e8eaed; font-size: 13px; cursor: pointer;
+}
+.fjk-vcard-btn.fjk-vcard-primary { min-width: 104px; background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 700; }
+.fjk-vcard-ready, .fjk-vcard-notice { bottom: auto; min-height: 96px; align-items: center; justify-content: center; text-align: center; }
+.fjk-split .fjk-vcard-ready, .fjk-split .fjk-vcard-notice { bottom: 46px; background: #202124; border-color: transparent; box-shadow: none; }
+.fjk-vcard-check {
+  width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  background: var(--accent); color: var(--accent-text);
+}
+.fjk-vcard-check .fjk-icon { width: 18px; height: 18px; stroke-width: 2.6; }
 
 .fjk-reenable {
   position: absolute; right: 2px; top: 2px; width: 44px; height: 26px; border-radius: 13px;

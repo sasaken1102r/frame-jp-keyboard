@@ -28,6 +28,7 @@ import {
 } from './steam.js';
 import { createUpdater } from './update.js';
 import { mountOverlay } from './ui.js';
+import { createVoice } from './voice.js';
 import { createVrModeTracker } from './vr-mode.js';
 
 /* global __FJK_VERSION__ */
@@ -240,7 +241,7 @@ const install = () => {
         const shiftShown = autoCapital() && !modifiers.active ? 'once' : shift.state;
         overlay?.render({
           page: pages.page, mode: pages.mode, shift: shiftShown, view, suggestions,
-          english: { text: english.word, caret: english.caret }, update: updater.view,
+          english: { text: english.word, caret: english.caret }, update: updater.view, voice: voice.view,
           modifiers: { ctrl: modifiers.ctrl, alt: modifiers.alt },
         });
       } catch (error) {
@@ -297,6 +298,72 @@ const install = () => {
   const updater = createUpdater({ lang: LANG, send: bridgeSend, onChange: scheduleRender, warn });
 
   /**
+   * Send a voice input action to the injector over its fjkVoice binding (design §4). Without the
+   * binding (an older injector) voice input is unavailable and the mic is never shown.
+   * @param {object} message - `{action, ...}`
+   * @returns {void}
+   * @example
+   * voiceSend({ action: 'status' })
+   */
+  const voiceSend = (message) => {
+    try {
+      if (typeof globalThis.fjkVoice === 'function') globalThis.fjkVoice(JSON.stringify(message));
+      else warn('voice bridge unavailable (injector too old?)');
+    } catch (error) {
+      warn('voice bridge send failed', error);
+    }
+  };
+  /**
+   * Type the confirmed voice text through the normal output (one text op, after anything being
+   * typed), never key by key: gamescope's waits after non-ASCII text apply as for any other text.
+   * @param {string} text - Text
+   * @returns {void}
+   * @example
+   * commitVoice('今日は。')
+   */
+  const commitVoice = (text) => {
+    commitEnglish();
+    ime.text(text).then(scheduleRender);
+  };
+  const voice = createVoice({
+    lang: LANG,
+    available: typeof globalThis.fjkVoice === 'function',
+    send: voiceSend,
+    commit: commitVoice,
+    onChange: scheduleRender,
+    getLanguage: () => settings.voiceLanguage,
+    warn,
+  });
+  /** Panel buttons that still work while voice words wait for 確定 (the kana bar stays). */
+  const VOICE_PANEL_ACTIONS = new Set(['close', 'stock', 'cut', 'copy', 'paste']);
+
+  /**
+   * A voice input button (see ui.js): the mic, 停止 / 取消 / もう一度話す, or a card button.
+   * @param {string} action - Action
+   * @returns {void}
+   * @example
+   * handleVoice('mic')
+   */
+  const handleVoice = (action) => {
+    switch (action) {
+      case 'mic': voice.tapMic(); break;
+      case 'stop': voice.tapStop(); break;
+      case 'cancel': voice.tapCancel(); break;
+      case 'retry': voice.tapRetry(); break;
+      default: voice.tapAction(action);
+    }
+    scheduleRender();
+  };
+
+  /**
+   * Whether keys are blocked by voice input (recording, or words waiting for 確定).
+   * @returns {boolean} True while the keys must do nothing
+   * @example
+   * voiceBlocksKeys()
+   */
+  const voiceBlocksKeys = () => ['recording', 'stopping', 'confirm'].includes(voice.phase);
+
+  /**
    * Turn our overlay on (our keyboard) or off (stock Steam keyboard with a small re-enable button).
    * Turning it off commits the English word and drops the kana composition.
    * @param {boolean} value - Enabled state
@@ -311,6 +378,7 @@ const install = () => {
       commitEnglish();
       ime.release();
       modifiers.clear();
+      voice.closeKeyboard();
     }
     overlay?.setEnabled(settings.enabled);
     scheduleRender();
@@ -477,6 +545,14 @@ const install = () => {
    * handleAction('backspace')
    */
   const handleAction = (id) => {
+    if (voiceBlocksKeys()) {
+      // ⏎ is 確定 while voice words wait; the panel buttons still work then; nothing else does.
+      if (id === 'enter') voice.commit();
+      if (id === 'enter' || voice.phase !== 'confirm' || !VOICE_PANEL_ACTIONS.has(id)) {
+        scheduleRender();
+        return;
+      }
+    }
     if (handleChordAction(id)) {
       scheduleRender();
       return;
@@ -528,6 +604,7 @@ const install = () => {
    * handleChar(def, 'up')
    */
   const handleChar = (def, direction) => {
+    if (voiceBlocksKeys()) return;
     if (englishPage() && modifiers.active) {
       // With Ctrl / Alt armed the key goes out as a chord, past the word, suggestions and
       // auto-capitalization. Shift (tap or lock) is part of the chord too.
@@ -610,11 +687,11 @@ const install = () => {
       if (!overlay && doc?.body) {
         overlay = mountOverlay(doc, {
           getSettings: () => settings,
-          onKana: (keyId, direction) => ime.kana(keyId, direction),
+          onKana: (keyId, direction) => (voiceBlocksKeys() ? undefined : ime.kana(keyId, direction)),
           onChar: handleChar,
           onAction: handleAction,
-          onCandidate: tapCandidate,
-          onSuggestion: pickSuggestion,
+          onCandidate: (index) => (voiceBlocksKeys() ? undefined : tapCandidate(index)),
+          onSuggestion: (index) => (voiceBlocksKeys() ? undefined : pickSuggestion(index)),
           onEnable: () => setEnabled(true),
           onRecord: diagnostics ? (w) => log(`rec ${JSON.stringify(w)}`) : undefined,
           onGesture: diagnostics ? (record) => log(`gesture ${JSON.stringify(record)}`) : undefined,
@@ -624,6 +701,7 @@ const install = () => {
             else if (action === 'no') updater.tapConfirmNo();
             else updater.tapDismiss();
           },
+          onVoice: handleVoice,
         });
         overlayDoc = doc;
         overlay.setEnabled(settings.enabled);
@@ -655,6 +733,7 @@ const install = () => {
         commitEnglish();
         ime.release();
         modifiers.clear();
+        voice.closeKeyboard(); // a recording stops; words not yet confirmed are dropped, like a reading
         overlay?.cancelGesture();
         log('keyboard closed');
       }
@@ -751,6 +830,7 @@ const install = () => {
     apiRecorder = null;
     commitEnglish(); // never drop a word being typed (e.g. when a new build is injected)
     modifiers.clear();
+    voice.destroy(); // stops a recording and the voice timers
     releaseHeldKeys(); // nothing should be held, but never leave a key pressed in the OS
     overlay?.destroy();
     overlay = null;
@@ -1051,6 +1131,7 @@ const install = () => {
     uninstall,
     debug,
     updater, // the injector calls updater.receive(message) here (see bridgeSend and update.js)
+    voice, // the injector calls voice.receive(message) here (see voiceSend and voice.js)
   };
   globalThis.__fjk = api;
 

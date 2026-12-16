@@ -16,8 +16,12 @@ and frame_update.py): a forced check/install requested from the page (see src/up
 through a second binding, fjkUpdateBridge, and the automatic check runs at connect and at most hourly
 (frame-update.sh's own cache limits the actual GitHub call to once a day; see maybe_auto_check()).
 
+And voice input (frame_jp_voice.py, next to this script): the page downloads the recognizer and records
+through a third binding, fjkVoice, and hears back through window.__fjk.voice.receive (see that module).
+
 Usage:
   frame_jp_keyboard_injector.py [--bundle PATH] [--once] [--devtools URL] [--no-console] [--anthy-selftest]
+                                [--voice-selftest WAV]
 """
 from __future__ import annotations
 
@@ -41,6 +45,13 @@ try:
     from frame_update import Updater
 except ImportError:
     Updater = None  # type: ignore[assignment,misc]
+
+try:
+    # Voice input (downloads and recognition), installed next to this script by install.sh. Optional
+    # like frame_update: without it no fjkVoice binding is added, and the page shows no microphone.
+    import frame_jp_voice
+except ImportError:
+    frame_jp_voice = None  # type: ignore[assignment]
 
 DEFAULT_DEVTOOLS = "http://127.0.0.1:8080"
 DEFAULT_BUNDLE = Path.home() / ".local/share/frame-jp-keyboard/bundle.js"
@@ -146,15 +157,18 @@ class CdpError(Exception):
 
 class CdpSession:
     """A minimal CDP client over one websocket: request/response, console forwarding, and the
-    Runtime.addBinding channels for page -> injector calls (ANTHY_BINDING_NAME, UPDATE_BINDING_NAME)."""
+    Runtime.addBinding channels for page -> injector calls (ANTHY_BINDING_NAME, UPDATE_BINDING_NAME,
+    frame_jp_voice.VOICE_BINDING_NAME)."""
 
     def __init__(self, ws: aiohttp.ClientWebSocketResponse, forward_console: bool,
-                 on_update: Callable[[str], Awaitable[None]] | None = None) -> None:
+                 on_update: Callable[[str], Awaitable[None]] | None = None,
+                 on_voice: Callable[[str], Awaitable[None]] | None = None) -> None:
         self._ws = ws
         self._ids = itertools.count(1)
         self._pending: dict[int, asyncio.Future] = {}
         self._forward_console = forward_console
         self._on_update = on_update
+        self._on_voice = on_voice
         self._connected_ms = time.time() * 1000
         self._tasks: set = set()
         self._reader = asyncio.create_task(self._read())
@@ -209,6 +223,8 @@ class CdpSession:
             self.spawn(serve_binding(self, params))
         elif name == UPDATE_BINDING_NAME and self._on_update:
             self.spawn(self._on_update(params.get("payload", "")))
+        elif frame_jp_voice is not None and name == frame_jp_voice.VOICE_BINDING_NAME and self._on_voice:
+            self.spawn(self._on_voice(params.get("payload", "")))
 
     def spawn(self, coroutine: Awaitable[None]) -> None:
         """Run a coroutine in a task that this session keeps a reference to until it finishes."""
@@ -602,11 +618,14 @@ async def maybe_auto_check(session: CdpSession, updater: "Updater", recheck: dic
 
 
 async def watch_target(http: aiohttp.ClientSession, target: dict, args: argparse.Namespace,
-                        updater: "Updater | None") -> None:
+                        updater: "Updater | None", voice: "frame_jp_voice.VoiceService | None") -> None:
     """Keep the bundle injected into one target until it disappears or its websocket closes."""
     ws = await http.ws_connect(target["webSocketDebuggerUrl"], max_msg_size=0, heartbeat=30)
     session = CdpSession(ws, forward_console=not args.no_console,
-                         on_update=lambda payload: handle_bridge_message(payload, session, updater))
+                         on_update=lambda payload: handle_bridge_message(payload, session, updater),
+                         on_voice=(lambda payload: voice.handle(payload, session)) if voice else None)
+    if voice is not None:
+        voice.attach(session)
     log.clear_state()
     log.info(f"connected to {TARGET_TITLE} ({target['id']})")
     # -inf, not 0: time.monotonic() counts from boot, so 0 would skip the first check for an hour.
@@ -620,9 +639,18 @@ async def watch_target(http: aiohttp.ClientSession, target: dict, args: argparse
             await session.add_binding(ANTHY_BINDING_NAME)
         # The page calls fjkUpdateBridge(...) for a forced check or an install.
         await session.add_binding(UPDATE_BINDING_NAME)
+        if voice is not None:
+            # The page calls fjkVoice(...) to download the recognizer and to record.
+            await session.add_binding(frame_jp_voice.VOICE_BINDING_NAME)
+        voice_status_sent = False
         while not session.closed:
             if not await session.evaluate(CHECK_EXPRESSION):
-                await inject(session, args.bundle, LANG)
+                voice_status_sent = False  # a fresh page: tell it the voice status again
+                if not await inject(session, args.bundle, LANG):
+                    voice_status_sent = True  # nothing to tell until an injection succeeds
+            if voice is not None and not voice_status_sent:
+                voice_status_sent = True
+                session.spawn(voice.push_status(session))
             if updater is not None:
                 # In its own task: a slow GitHub call must not hold up re-injection.
                 session.spawn(maybe_auto_check(session, updater, recheck))
@@ -632,6 +660,8 @@ async def watch_target(http: aiohttp.ClientSession, target: dict, args: argparse
                 log.info(f"{TARGET_TITLE} target changed; reconnecting")
                 return
     finally:
+        if voice is not None:
+            voice.detach(session)  # kills a recording of this page; a download goes on
         await session.close()
 
 
@@ -640,6 +670,9 @@ async def run_service(args: argparse.Namespace) -> None:
     updater = create_updater()
     if updater is None:
         log.info("update helper (frame_update.py) not found next to this script; update checks are disabled")
+    voice = frame_jp_voice.VoiceService(log.info) if frame_jp_voice is not None else None
+    if voice is None:
+        log.info("voice module (frame_jp_voice.py) not found next to this script; voice input is disabled")
     timeout = aiohttp.ClientTimeout(total=None, connect=5, sock_read=None)
     async with aiohttp.ClientSession(timeout=timeout) as http:
         while True:
@@ -649,7 +682,7 @@ async def run_service(args: argparse.Namespace) -> None:
                     log.state(f"waiting for {TARGET_TITLE} target")
                 else:
                     backoff = POLL_SECONDS
-                    await watch_target(http, target, args, updater)
+                    await watch_target(http, target, args, updater, voice)
                     continue
             except (aiohttp.ClientError, asyncio.TimeoutError, CdpError, OSError, ValueError) as error:
                 log.state(f"CDP unavailable ({type(error).__name__}: {error or 'no detail'}); retrying")
@@ -686,11 +719,18 @@ def main() -> None:
     parser.add_argument("--no-console", action="store_true", help="do not forward [fjk] console lines")
     parser.add_argument("--anthy-selftest", action="store_true",
                         help="convert a few words with libanthy and print timings (never commits), then exit")
+    parser.add_argument("--voice-selftest", type=Path, metavar="WAV",
+                        help="recognize WAV with the downloaded voice files, print the text, time and peak memory, then exit")
     args = parser.parse_args()
     args.bundle = args.bundle.expanduser()
     try:
         if args.anthy_selftest:
             sys.exit(anthy_selftest())
+        if args.voice_selftest:
+            if frame_jp_voice is None:
+                log.info("voice module (frame_jp_voice.py) not found next to this script")
+                sys.exit(1)
+            sys.exit(frame_jp_voice.selftest(args.voice_selftest.expanduser()))
         if args.once:
             sys.exit(asyncio.run(run_once(args)))
         log.info(f"frame-jp-keyboard injector: bundle {args.bundle}, CDP {args.devtools}, lang {LANG}")

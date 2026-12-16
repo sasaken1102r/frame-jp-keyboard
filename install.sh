@@ -1,17 +1,24 @@
 #!/bin/sh
 # Install or update frame-jp-keyboard as a user service on a Steam Frame. Run it on the headset as
 # the normal user (no sudo needed):
-#   ./install.sh               install or update, then (re)start
-#   ./install.sh --uninstall   stop and remove (restart Steam afterwards to fully unload)
+#   ./install.sh                        install or update, then (re)start
+#   ./install.sh --uninstall            stop and remove everything, voice input files included
+#                                       (restart Steam afterwards to fully unload)
+#   ./install.sh --remove-voice-model   remove only the voice input files (about 330 MB); the
+#                                       keyboard stays, and the microphone offers the download again
 #
 # Files are taken from this directory: either the repository layout (dist/bundle.js,
-# injector/frame_jp_keyboard_injector.py, contrib/frame-jp-keyboard.service,
+# injector/frame_jp_keyboard_injector.py, injector/frame_jp_voice.py, contrib/frame-jp-keyboard.service,
 # vendor/frame-updater/...) or all of them side by side (the release archive).
+#
+# Installing or updating never touches $share_dir/voice: the voice input files (the speech runtime and
+# its models) are downloaded from the keyboard by those who use it, and stay across updates.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 config_home=${XDG_CONFIG_HOME:-$HOME/.config}
 share_dir="$HOME/.local/share/frame-jp-keyboard" # the unit refers to this path via %h
+voice_dir="$share_dir/voice" # see injector/frame_jp_voice.py (DEFAULT_VOICE_DIR)
 unit_dir="$config_home/systemd/user"
 unit="frame-jp-keyboard.service"
 app_config_dir="$config_home/frame-jp-keyboard"
@@ -41,8 +48,19 @@ EOF
     exit 0
 fi
 
+if [ "${1:-}" = "--remove-voice-model" ]; then
+    if [ -d "$voice_dir" ]; then
+        rm -rf "$voice_dir"
+        echo "Removed the voice input files ($voice_dir). The keyboard stays installed."
+    else
+        echo "No voice input files to remove ($voice_dir does not exist)."
+    fi
+    exit 0
+fi
+
 bundle=$(find_file "$here/dist/bundle.js" "$here/bundle.js")
 injector=$(find_file "$here/injector/frame_jp_keyboard_injector.py" "$here/frame_jp_keyboard_injector.py")
+voice_python=$(find_file "$here/injector/frame_jp_voice.py" "$here/frame_jp_voice.py")
 service=$(find_file "$here/contrib/$unit" "$here/$unit")
 update_script=$(find_file "$here/vendor/frame-updater/frame-update.sh" "$here/frame-update.sh")
 update_python=$(find_file "$here/vendor/frame-updater/python/frame_update.py" "$here/frame_update.py")
@@ -69,9 +87,10 @@ fi
 mkdir -p "$share_dir" "$unit_dir" "$app_config_dir"
 cp "$bundle" "$share_dir/bundle.js"
 cp "$injector" "$share_dir/frame_jp_keyboard_injector.py"
+cp "$voice_python" "$share_dir/frame_jp_voice.py"
 cp "$update_script" "$share_dir/frame-update.sh"
 cp "$update_python" "$share_dir/frame_update.py"
-chmod 644 "$share_dir/bundle.js" "$share_dir/frame_update.py"
+chmod 644 "$share_dir/bundle.js" "$share_dir/frame_update.py" "$share_dir/frame_jp_voice.py"
 chmod 755 "$share_dir/frame_jp_keyboard_injector.py" "$share_dir/frame-update.sh"
 if [ -n "$version_file" ]; then
     cp "$version_file" "$share_dir/VERSION"
@@ -107,5 +126,7 @@ frame-jp-keyboard is installed and injects itself whenever Steam runs.
   Re-inject:  python3 $share_dir/frame_jp_keyboard_injector.py --once
   Update:     tap the small dot on the keyboard. To stop the automatic (startup/hourly) check, run
               __fjk.settings.updateCheck = false; __fjk.setEnabled(true) in the CDP console
-  Uninstall:  $0 --uninstall
+  Voice input: tap the microphone on the keyboard to download it (about 330 MB, only when used).
+              Remove just those files: $0 --remove-voice-model
+  Uninstall:  $0 --uninstall (removes the voice input files too)
 EOF

@@ -8,7 +8,8 @@
 // call, types). An app that reads the keys only after the switch back sees the US meaning of those
 // keycodes: the n-th character becomes "n". So:
 //   - Text with any non-ASCII character goes out as one call, ASCII included (one keymap change per
-//     commit). Up to MAX_KEYMAP_CHARS characters per call, so the 47 keycodes never wrap.
+//     commit). Up to MAX_KEYMAP_CHARS characters per call, and a pause between such calls once
+//     that many are in use, so a slow app reads every key before gamescope switches back.
 //   - ASCII-only text stays one call per character: gamescope types a lone ASCII character from the
 //     US keymap without changing it, but only when no temporary keys are in use (see createPacer).
 //
@@ -22,10 +23,13 @@ const NON_ASCII = /[^\x00-\x7f]/;
 
 /**
  * Most characters per text call that gamescope types with temporary keycodes, and per gamescope
- * reset (see createPacer). gamescope has 47 keycodes for them and reuses the oldest past that, which
- * types the wrong character if the app has not read the old key yet; 40 leaves some room.
+ * reset (see createPacer). Two limits: gamescope has 47 keycodes and reuses the oldest past that;
+ * and it switches back to the US keymap 100 ms after the call whether or not the app has read the
+ * keys. Chrome on the headset read only the first 31 keys of a 40-character voice commit in time:
+ * from the 32nd on it typed the US keys ("配するために生まれ" became "kl;'\"\\zxc"). 16 keeps a
+ * call well inside what it read in time; longer text goes out in chunks with a pause in between.
  */
-export const MAX_KEYMAP_CHARS = 40;
+export const MAX_KEYMAP_CHARS = 16;
 
 /** Default wait after a non-ASCII call before the next other output (settings.nonAsciiSettleMs). */
 export const DEFAULT_SETTLE_MS = 200;

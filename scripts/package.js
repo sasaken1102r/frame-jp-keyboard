@@ -1,5 +1,5 @@
 // Builds a release archive: dist/frame-jp-keyboard-<version>.tar.gz containing a frame-jp-keyboard/
-// folder with the prebuilt bundle, the injector, the updater (frame-update.sh, frame_update.py),
+// folder with the prebuilt bundle, the injector and its voice module, the updater (frame-update.sh, frame_update.py),
 // the service unit, install.sh and the notices, plus dist/SHA256SUMS for the release.
 // install.sh accepts this flat layout, so users only extract it on the headset and run ./install.sh.
 import { execFileSync } from 'node:child_process';
@@ -18,6 +18,7 @@ const FILES = [
   'dist/bundle.js',
   'dist/VERSION',
   'injector/frame_jp_keyboard_injector.py',
+  'injector/frame_jp_voice.py',
   'vendor/frame-updater/frame-update.sh',
   'vendor/frame-updater/python/frame_update.py',
   'contrib/frame-jp-keyboard.service',

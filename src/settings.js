@@ -10,6 +10,8 @@ const STORAGE_KEY = 'fjk.settings';
  * older versions are dropped, since they always held the old default (true).
  */
 const SETTINGS_VERSION = 2;
+/** Values of settings.voiceLanguage (passed to the injector's `start`). */
+const VOICE_LANGUAGES = Object.freeze(['auto', 'ja', 'en']);
 
 /**
  * @typedef {object} Settings
@@ -30,6 +32,9 @@ const SETTINGS_VERSION = 2;
  * @property {boolean} updateCheck - Let the injector check GitHub for a new version at start and hourly
  *   (frame-update.sh's own cache limits the actual GitHub call to once a day). The indicator's forced
  *   check (tap) always runs, regardless of this setting; see update.js and README.md.
+ * @property {'auto'|'ja'|'en'} voiceLanguage - Language of voice input: auto (detected per utterance; the
+ *   default, since a fixed ja turns English such as "Hi." into kana) or fixed ja / en. Added with voice input
+ *   without a version bump: older stored settings simply get the default.
  * @property {number} version - Version of the stored settings (SETTINGS_VERSION)
  */
 
@@ -48,6 +53,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   nonAsciiSettleMs: DEFAULT_SETTLE_MS,
   debugRecorders: false,
   updateCheck: true,
+  voiceLanguage: 'auto',
   version: SETTINGS_VERSION,
 });
 
@@ -69,6 +75,7 @@ export const normalizeSettings = (stored) => {
   }
   result.version = SETTINGS_VERSION;
   result.mode = toMode(result.mode);
+  if (!VOICE_LANGUAGES.includes(result.voiceLanguage)) result.voiceLanguage = DEFAULT_SETTINGS.voiceLanguage;
   return result;
 };
 

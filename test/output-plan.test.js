@@ -127,10 +127,10 @@ test('pacer: past MAX_KEYMAP_CHARS characters since gamescope last freed its key
   assert.equal(pacer.waitBefore('い', 200), 195);
   t += 195;
   assert.equal(pacer.waitBefore('い', 200), 0);
-  pacer.sent('い'.repeat(30)); // counted from 0 again: gamescope has freed the keycodes
+  pacer.sent('い'.repeat(MAX_KEYMAP_CHARS - 4)); // counted from 0 again: gamescope has freed the keycodes
   t += 5;
-  assert.equal(pacer.waitBefore('う'.repeat(10), 200), 0); // 40 in all: still fits
-  pacer.sent('う'.repeat(10));
+  assert.equal(pacer.waitBefore('う'.repeat(4), 200), 0); // MAX_KEYMAP_CHARS in all: still fits
+  pacer.sent('う'.repeat(4));
   t += 5;
   assert.equal(pacer.waitBefore('え', 200), 195);
   // A small settleMs still waits long enough for gamescope (100 ms) to free the keycodes.

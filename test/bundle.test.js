@@ -10,6 +10,7 @@ const exercise = async (code) => {
   const intervals = new Set();
   const requests = [];
   const updates = [];
+  const voiceActions = [];
   const saved = new Map();
   const scope = createContext({
     console: { log() {}, warn() {} },
@@ -22,6 +23,7 @@ const exercise = async (code) => {
     SteamUIStore: { WindowStore: { SteamUIWindows: [{ VirtualKeyboardManager: { HandleVirtualKeyDown() {} } }] } },
   });
   scope.fjkUpdateBridge = (json) => updates.push(JSON.parse(json));
+  scope.fjkVoice = (json) => voiceActions.push(JSON.parse(json));
   scope.fjkAnthy = (json) => {
     const request = JSON.parse(json);
     requests.push(request);
@@ -50,6 +52,16 @@ const exercise = async (code) => {
   const index = english.suggestions.findIndex((s) => s.text === 'Hello');
   const accepted = await api.debug.suggestion(index);
   assert.equal(accepted.output.at(-1).text, 'Hello ');
+  // Voice input: the injector's messages go to api.voice; ⏎ confirms through the normal output.
+  api.voice.receive({ type: 'status', installed: true, freeBytes: 1e10 });
+  api.voice.tapMic();
+  api.voice.receive({ type: 'listening' });
+  api.voice.receive({ type: 'text', text: '音声で' });
+  api.voice.receive({ type: 'text', text: 'OK' });
+  api.voice.tapStop();
+  api.voice.receive({ type: 'done' });
+  const voiced = (await api.debug.key('enter')).output;
+  assert.equal(voiced.at(-1).text, '音声でOK');
   api.updater.tapIndicator();
   assert.equal(updates.at(-1).action, 'check');
   api.updater.receive({ source: 'check', forced: true, answer: { status: 'up-to-date' } });
@@ -65,7 +77,7 @@ const exercise = async (code) => {
   await Promise.resolve();
   assert.equal(scope.__fjk, undefined);
   assert.equal(intervals.size, 0);
-  return JSON.parse(JSON.stringify({ keys, debugKeys, kana, english, accepted, updates }));
+  return JSON.parse(JSON.stringify({ keys, debugKeys, kana, english, accepted, updates, voiceActions, voiced }));
 };
 
 test('minified bundle preserves the injector API, kana conversion, English suggestions and reinjection', async () => {
