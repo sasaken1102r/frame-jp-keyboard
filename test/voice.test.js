@@ -1,6 +1,6 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createVoice, formatElapsed, joinUtterances, levelToBar, LEVEL_BARS, SPEECH_MIN_SAMPLES, SPEECH_RMS } from '../src/voice.js';
+import { BOX_PASS_KEYS, createVoice, formatElapsed, joinUtterances, levelToBar, LEVEL_BARS, SPEECH_MIN_SAMPLES, SPEECH_RMS, wordCaret } from '../src/voice.js';
 
 /** Controllers made by the current test, destroyed after it (their notice and recording timers). */
 let made = [];
@@ -55,9 +55,11 @@ const recordAndConfirm = (r, texts) => {
   r.voice.receive({ type: 'done' });
 };
 
-test('voice: joinUtterances adds one space only between ASCII letters/digits', () => {
+test('voice: joinUtterances adds one space between English words and sentences only', () => {
   assert.equal(joinUtterances(['Hello', 'world.']), 'Hello world.');
-  assert.equal(joinUtterances(['Hello.', 'World']), 'Hello.World');
+  assert.equal(joinUtterances(['Hello.', 'World']), 'Hello. World');
+  assert.equal(joinUtterances(['so,', 'please']), 'so, please');
+  assert.equal(joinUtterances(['OK!', '今日は']), 'OK!今日は');
   assert.equal(joinUtterances(['今日は', 'OK']), '今日はOK');
   assert.equal(joinUtterances(['version 2', '3 times']), 'version 2 3 times');
   assert.equal(joinUtterances(['今日は。', '明日も。']), '今日は。明日も。');
@@ -216,13 +218,13 @@ test('voice: recording -> stop -> done -> confirm -> commit through the output',
   r.voice.receive({ type: 'done' });
   assert.equal(r.voice.phase, 'confirm');
   view = r.voice.view;
-  assert.equal(view.confirm.text, 'Hello world.Bye');
+  assert.equal(view.confirm.text, 'Hello world. Bye');
   assert.equal(view.confirm.duration, '7 秒');
   assert.equal(view.enterLabel, '確定');
-  assert.equal(view.keysInert, true);
+  assert.equal(view.keysInert, false); // confirming: the keys edit the box
   assert.equal(view.keysDim, false);
   assert.equal(r.voice.commit(), true);
-  assert.deepEqual(r.committed, ['Hello world.Bye']);
+  assert.deepEqual(r.committed, ['Hello world. Bye']);
   assert.equal(r.voice.phase, 'idle');
   assert.equal(r.voice.view.enterLabel, null);
   assert.equal(r.voice.commit(), false); // nothing more to commit
@@ -474,4 +476,88 @@ test('voice: a new recording starts with nothing pending', () => {
   r.voice.receive({ type: 'done' });
   r.voice.tapRetry();
   assert.equal(r.voice.view.recording.pending, false);
+});
+
+test('voice: the confirm box takes edits at the caret; only closing the keyboard is handed back', () => {
+  const r = rig({ installed: true });
+  recordAndConfirm(r, ['今夜は8字に', '集合。']);
+  let conf = r.voice.view.confirm;
+  assert.equal(conf.text, '今夜は8字に集合。');
+  assert.equal(conf.caret, 9); // waiting at the end, not drawn yet
+  assert.equal(conf.caretShown, false);
+  assert.equal(conf.editHint, '文字をタップしてキーで直せます');
+  assert.equal(conf.hintQwerty, '⏎「確定」で入力');
+  assert.equal(r.voice.beforeCaret, '今夜は8字に集合。');
+  r.voice.setCaret(5); // after 字
+  assert.equal(r.voice.view.confirm.caretShown, true);
+  assert.equal(r.voice.beforeCaret, '今夜は8字');
+  const rest = r.voice.edit([{ key: 'Backspace' }, { text: '時' }, { key: 'Enter' }, { key: 'ArrowUp' }, { keys: [[17, true]] }]);
+  assert.deepEqual(rest, []); // ⏎, ↑ and chords never reach the app from here
+  assert.equal(r.voice.view.confirm.text, '今夜は8時に集合。');
+  r.voice.edit([{ key: 'ArrowLeft' }, { key: 'ArrowLeft' }, { key: 'ArrowLeft' }, { key: 'ArrowLeft' }, { key: 'ArrowLeft' }, { key: 'ArrowLeft' }]);
+  assert.equal(r.voice.view.confirm.caret, 0); // moves past the start are dropped
+  r.voice.edit([{ key: 'Backspace' }]);
+  assert.equal(r.voice.view.confirm.text, '今夜は8時に集合。');
+  assert.deepEqual(r.voice.edit([{ key: 'VKClose' }]), [{ key: 'VKClose' }]);
+  assert.deepEqual(BOX_PASS_KEYS, ['VKClose', 'VKDone']);
+  r.voice.setCaret(99);
+  conf = r.voice.view.confirm;
+  assert.equal(conf.caret, conf.text.length); // clamped
+  r.voice.setCaret(-3);
+  assert.equal(r.voice.view.confirm.caret, 0);
+  assert.equal(r.voice.take(), '今夜は8時に集合。');
+  assert.equal(r.voice.phase, 'idle');
+  assert.deepEqual(r.committed, []); // take() leaves the typing to the caller
+  assert.equal(r.voice.take(), '');
+  assert.deepEqual(r.voice.edit([{ text: 'x' }]), [{ text: 'x' }]); // not confirming: untouched
+});
+
+test('voice: an edited box is what 確定 types; 取消, もう一度話す and closing drop the edits', () => {
+  const r = rig({ installed: true });
+  recordAndConfirm(r, ['Hello world.']);
+  r.voice.edit([{ key: 'Backspace' }, { text: '!' }]);
+  assert.equal(r.voice.commit(), true);
+  assert.deepEqual(r.committed, ['Hello world!']);
+  recordAndConfirm(r, ['abc']);
+  r.voice.edit([{ key: 'Backspace' }, { key: 'Backspace' }, { key: 'Backspace' }]);
+  assert.equal(r.voice.commit(), false); // everything deleted: nothing to type
+  assert.equal(r.voice.phase, 'idle');
+  recordAndConfirm(r, ['abc']);
+  r.voice.edit([{ text: 'd' }]);
+  r.voice.tapRetry();
+  assert.equal(r.voice.phase, 'recording');
+  r.voice.receive({ type: 'text', text: 'new' });
+  r.voice.receive({ type: 'done' });
+  assert.equal(r.voice.view.confirm.text, 'new');
+  assert.equal(r.voice.view.confirm.caretShown, false);
+  r.voice.closeKeyboard();
+  assert.equal(r.voice.phase, 'idle');
+  recordAndConfirm(r, ['xyz']);
+  r.voice.setCaret(1);
+  r.voice.tapCancel();
+  assert.equal(r.voice.phase, 'idle');
+  assert.equal(r.voice.view.confirm, null);
+  assert.equal(r.voice.beforeCaret, '');
+  assert.deepEqual(r.committed, ['Hello world!']);
+});
+
+test('voice: a word tap in the English box puts the caret after the word, a second tap before it', () => {
+  const text = "Let's meet at eight. Bring snacks, OK";
+  assert.equal(wordCaret(text, 15, null), 19); // "eight." -> after "eight", before "."
+  assert.equal(wordCaret(text, 15, 19), 14); // tapped again -> before "eight"
+  assert.equal(wordCaret(text, 14, 14), 19); // and back after it
+  assert.equal(wordCaret(text, 31, null), 33); // "snacks," -> before ","
+  assert.equal(wordCaret(text, 13, null), 13); // a space: at the space
+  assert.equal(wordCaret(text, 36, null), 37); // the last word
+  assert.equal(wordCaret(text, 99, 3), 37); // past the end
+  assert.equal(wordCaret('. . .', 2, null), 3); // punctuation alone keeps its end
+  const r = rig({ installed: true, lang: 'en' });
+  recordAndConfirm(r, ['at eight. OK']);
+  assert.equal(r.voice.view.confirm.editHintQwerty, 'Tap a word for the cursor, ← → for one letter');
+  r.voice.tapWord(10); // "OK": the caret waits unseen at the end, so the first tap still lands after it
+  assert.equal(r.voice.view.confirm.caret, 12);
+  r.voice.tapWord(10);
+  assert.equal(r.voice.view.confirm.caret, 10);
+  r.voice.tapWord(5);
+  assert.equal(r.voice.view.confirm.caret, 8);
 });

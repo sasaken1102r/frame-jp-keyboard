@@ -102,21 +102,50 @@ const install = () => {
   });
   /** @type {import('./composer.js').OutputOp[]|null} Debug capture: when set, output goes here instead of Steam. */
   let captured = null;
+  /**
+   * Voice words wait for 確定 in their editable box: everything typed goes there, not to the app.
+   * Kept in step with the voice phase by syncVoiceBox (a plain flag, so send never touches `voice`
+   * before it exists).
+   */
+  let voiceBox = false;
 
   /**
-   * Deliver operations to the target (or to the debug capture).
+   * Deliver operations to the target (or to the debug capture). While the voice box is open they
+   * edit the box instead, before anything else sees them (the tracker, the capture, Steam); only
+   * closing the keyboard still goes out.
    * @param {import('./composer.js').OutputOp[]} ops - Operations
    * @returns {boolean} False when nothing could be sent
    * @example
    * send([{ text: 'あ' }])
    */
   const send = (ops) => {
-    tracker.observe(ops);
+    let out = ops;
+    if (voiceBox) {
+      out = voice.edit(ops);
+      followVoiceBox(ops);
+      if (!out.length) return true;
+    }
+    tracker.observe(out);
     if (captured) {
-      captured.push(...ops);
+      captured.push(...out);
       return true;
     }
-    return output(ops);
+    return output(out);
+  };
+
+  /**
+   * Keep the direct composer's idea of "the text before the cursor" true to the voice box after an
+   * edit, so ゛゜小, toggle input and ↶ act on the box's characters: a caret move (or a ⌫ past what
+   * the composer typed itself) loads the box's text before the caret.
+   * @param {import('./composer.js').OutputOp[]} ops - Operations just applied to the box
+   * @returns {void}
+   * @example
+   * followVoiceBox([{ key: 'ArrowLeft' }])
+   */
+  const followVoiceBox = (ops) => {
+    const moved = ops.some((op) => op.key === 'ArrowLeft' || op.key === 'ArrowRight');
+    const lost = ops.some((op) => op.key === 'Backspace') && !direct.tail;
+    if (moved || lost) direct.load(voice.beforeCaret);
   };
 
   /** Follows the text sent to the target (for auto-capitalization after ". "). */
@@ -156,7 +185,7 @@ const install = () => {
    * @example
    * autoCapital()
    */
-  const autoCapital = () => settings.autoCapitalize && pages.page === 'qwerty' && shift.state === 'off' && !english.word && tracker.sentenceStart;
+  const autoCapital = () => settings.autoCapitalize && pages.page === 'qwerty' && shift.state === 'off' && !english.word && tracker.sentenceStart && !voiceBox;
 
   /**
    * Whether a sentence starts here (auto-capitalization on, QWERTY page), ignoring shift.
@@ -325,26 +354,44 @@ const install = () => {
     commitEnglish();
     ime.text(text).then(scheduleRender);
   };
+  /**
+   * Open or close the voice box with the voice phase (called on every voice change). The direct
+   * composer forgets the app's text on both edges: inside the box it starts from the box's words
+   * (caret at their end); after the box it knows nothing of the app's text any more.
+   * @returns {void}
+   * @example
+   * syncVoiceBox()
+   */
+  const syncVoiceBox = () => {
+    const open = voice.phase === 'confirm';
+    if (open === voiceBox) return;
+    voiceBox = open;
+    if (open) direct.load(voice.beforeCaret);
+    else direct.reset();
+  };
   const voice = createVoice({
     lang: LANG,
     available: typeof globalThis.fjkVoice === 'function',
     send: voiceSend,
     commit: commitVoice,
-    onChange: scheduleRender,
+    onChange: () => {
+      syncVoiceBox();
+      scheduleRender();
+    },
     getLanguage: () => settings.voiceLanguage,
     warn,
   });
-  /** Panel buttons that still work while voice words wait for 確定 (the kana bar stays). */
-  const VOICE_PANEL_ACTIONS = new Set(['close', 'stock', 'cut', 'copy', 'paste']);
+  /** Action keys that do nothing while the voice box is open (they would act on the app). */
+  const VOICE_BOX_IGNORED = new Set(['ctrl', 'alt', 'esc', 'tab', 'up', 'down', 'cut', 'copy', 'paste']);
 
   /**
-   * A voice input button (see ui.js): the mic, 停止 / 取消 / もう一度話す, or a card button.
+   * Run a voice button's action.
    * @param {string} action - Action
    * @returns {void}
    * @example
-   * handleVoice('mic')
+   * runVoiceAction('mic')
    */
-  const handleVoice = (action) => {
+  const runVoiceAction = (action) => {
     switch (action) {
       case 'mic': voice.tapMic(); break;
       case 'stop': voice.tapStop(); break;
@@ -352,16 +399,58 @@ const install = () => {
       case 'retry': voice.tapRetry(); break;
       default: voice.tapAction(action);
     }
+  };
+
+  /**
+   * A voice input button (see ui.js): the mic, 停止 / 取消 / もう一度話す, or a card button.
+   * Leaving the box (取消, もう一度話す, the mic) first drops a reading typed into it, in the input
+   * method's queue, so nothing still queued for the box can reach the app afterwards. A recording
+   * starts after whatever is being typed has gone to the app.
+   * @param {string} action - Action
+   * @returns {void}
+   * @example
+   * handleVoice('mic')
+   */
+  const handleVoice = (action) => {
+    if (voiceBox && ['mic', 'cancel', 'retry'].includes(action)) {
+      ime.discard();
+      ime.after(() => runVoiceAction(action));
+      scheduleRender();
+      return;
+    }
+    if (action === 'mic' && ['idle', 'ready'].includes(voice.phase)) {
+      commitEnglish();
+      ime.commitAll();
+      modifiers.clear();
+    }
+    runVoiceAction(action);
     scheduleRender();
   };
 
   /**
-   * Whether keys are blocked by voice input (recording, or words waiting for 確定).
+   * Put the voice box's caret where the box was tapped (not while a reading is typed into it).
+   * @param {number} index - Kana box: caret position; English box: the tapped character (see voice.tapWord)
+   * @param {boolean} [byWord=false] - English box: the caret goes after the tapped word
+   * @returns {void}
+   * @example
+   * moveVoiceCaret(3)
+   */
+  const moveVoiceCaret = (index, byWord = false) => {
+    const { phase } = ime.view();
+    if (!voiceBox || ime.busy || phase === 'composing' || phase === 'converting') return;
+    if (byWord) voice.tapWord(index);
+    else voice.setCaret(index);
+    direct.load(voice.beforeCaret);
+    scheduleRender();
+  };
+
+  /**
+   * Whether keys are blocked by voice input (recording; while confirming they edit the box).
    * @returns {boolean} True while the keys must do nothing
    * @example
    * voiceBlocksKeys()
    */
-  const voiceBlocksKeys = () => ['recording', 'stopping', 'confirm'].includes(voice.phase);
+  const voiceBlocksKeys = () => voice.phase === 'recording' || voice.phase === 'stopping';
 
   /**
    * Turn our overlay on (our keyboard) or off (stock Steam keyboard with a small re-enable button).
@@ -378,7 +467,8 @@ const install = () => {
       commitEnglish();
       ime.release();
       modifiers.clear();
-      voice.closeKeyboard();
+      // After the queue, so output still queued for the voice box lands there, not in the app.
+      ime.after(() => voice.closeKeyboard());
     }
     overlay?.setEnabled(settings.enabled);
     scheduleRender();
@@ -546,14 +636,19 @@ const install = () => {
    */
   const handleAction = (id) => {
     if (voiceBlocksKeys()) {
-      // ⏎ is 確定 while voice words wait; the panel buttons still work then; nothing else does.
-      if (id === 'enter') voice.commit();
-      if (id === 'enter' || voice.phase !== 'confirm' || !VOICE_PANEL_ACTIONS.has(id)) {
+      scheduleRender();
+      return;
+    }
+    if (voiceBox) {
+      // ⏎ commits a reading typed into the box; otherwise it is 確定: the box's words go to the app
+      // as one text, after everything queued before ⏎. Keys that act on the app do nothing.
+      if (id === 'enter') ime.enter(() => voice.take()).then(scheduleRender);
+      if (id === 'enter' || VOICE_BOX_IGNORED.has(id)) {
         scheduleRender();
         return;
       }
     }
-    if (handleChordAction(id)) {
+    if (!voiceBox && handleChordAction(id)) {
       scheduleRender();
       return;
     }
@@ -605,6 +700,14 @@ const install = () => {
    */
   const handleChar = (def, direction) => {
     if (voiceBlocksKeys()) return;
+    if (voiceBox && englishPage()) {
+      // The voice box takes characters as typed: no English word, suggestions or auto-capitals
+      // (a lit Shift still capitalizes the next letter).
+      const ch = direction === 'up' && def.up ? def.up : def.letter ? shift.apply(def.ch) : def.ch;
+      ime.text(ch).then(scheduleRender);
+      scheduleRender();
+      return;
+    }
     if (englishPage() && modifiers.active) {
       // With Ctrl / Alt armed the key goes out as a chord, past the word, suggestions and
       // auto-capitalization. Shift (tap or lock) is part of the chord too.
@@ -702,6 +805,7 @@ const install = () => {
             else updater.tapDismiss();
           },
           onVoice: handleVoice,
+          onVoiceCaret: moveVoiceCaret,
         });
         overlayDoc = doc;
         overlay.setEnabled(settings.enabled);
@@ -733,7 +837,9 @@ const install = () => {
         commitEnglish();
         ime.release();
         modifiers.clear();
-        voice.closeKeyboard(); // a recording stops; words not yet confirmed are dropped, like a reading
+        // A recording stops; words not yet confirmed are dropped, like a reading (after the queue,
+        // so nothing queued for the voice box goes to the app).
+        ime.after(() => voice.closeKeyboard());
         overlay?.cancelGesture();
         log('keyboard closed');
       }
@@ -831,6 +937,7 @@ const install = () => {
     commitEnglish(); // never drop a word being typed (e.g. when a new build is injected)
     modifiers.clear();
     voice.destroy(); // stops a recording and the voice timers
+    syncVoiceBox(); // words waiting in the voice box are dropped; output goes out as usual again
     releaseHeldKeys(); // nothing should be held, but never leave a key pressed in the OS
     overlay?.destroy();
     overlay = null;
@@ -961,6 +1068,29 @@ const install = () => {
      * await __fjk.debug.release()
      */
     release: () => step(ime.release()),
+    /**
+     * Tap the voice box (as the UI does): put its caret at a position, or after a word.
+     * @param {number} index - Kana box: caret position; English box: the tapped character
+     * @param {boolean} [byWord=false] - English box (the caret goes after the word)
+     * @returns {Promise<object>} View and captured output
+     * @example
+     * await __fjk.debug.voiceCaret(3)
+     */
+    voiceCaret: (index, byWord = false) => {
+      moveVoiceCaret(index, byWord);
+      return step(Promise.resolve());
+    },
+    /**
+     * Press a voice button (as the UI does): mic, stop, cancel, retry, or a card button.
+     * @param {string} action - Action
+     * @returns {Promise<object>} View and captured output
+     * @example
+     * await __fjk.debug.voice('cancel')
+     */
+    voice: (action) => {
+      handleVoice(action);
+      return step(Promise.resolve());
+    },
     /**
      * Measure the overlay geometry of a page. The page is shown, measured and restored within one
      * task, so nothing visible changes (works while the overlay is disabled, too).

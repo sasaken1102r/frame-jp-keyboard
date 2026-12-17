@@ -595,14 +595,22 @@ export const createIme = ({
   });
 
   /**
-   * ⏎: commit the conversion or the reading; when idle, Enter in the target.
+   * ⏎: commit the conversion or the reading; when idle, Enter in the target, or the text from
+   * `idleText` instead (voice input's 確定: decided in the queue, after everything typed before ⏎).
+   * @param {() => string} [idleText] - Called when nothing is composed; its text is typed in place of Enter
    * @returns {Promise<void>} Resolves when applied
    * @example
    * enter()
+   * enter(() => voice.take())
    */
-  const enter = () => slow(() => {
+  const enter = (idleText) => slow(() => {
     if (conv || mirror.chars.length) {
       commitAny();
+      return;
+    }
+    if (idleText) {
+      const value = idleText();
+      if (value) send(direct.typeText(value));
       return;
     }
     send(direct.enter());
@@ -645,6 +653,15 @@ export const createIme = ({
    * commitAll()
    */
   const commitAll = () => slow(() => commitAny());
+
+  /**
+   * Run a task in the queue, after everything queued so far (and before anything queued later).
+   * @param {() => void} task - Task
+   * @returns {Promise<void>} Resolves when it ran
+   * @example
+   * after(() => voice.closeKeyboard())
+   */
+  const after = (task) => slow(task);
 
   /**
    * Throw the composition away (keyboard opened).
@@ -730,6 +747,7 @@ export const createIme = ({
     select,
     replaceTail,
     commitAll,
+    after,
     discard,
     release,
     disableEngine,

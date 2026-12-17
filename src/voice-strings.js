@@ -7,13 +7,16 @@
  * @property {string} micMissing - Mic button label while the model is not downloaded
  * @property {string} listening - Shown while recording
  * @property {string} transcribing - Shown after 停止, until the last words arrive (ui.js animates three dots after it)
- * @property {string} recordHint - Hint under the level bars while recording
+ * @property {string} recordHint - Hint in the kana word box while recording, until the first words arrive
  * @property {string} stop - Stop button
  * @property {string} cancel - Cancel button (recording and confirm)
  * @property {string} result - Header of the confirm panel
  * @property {string} secondsFormat - Recording length in the confirm header ("%s 秒")
  * @property {string} retry - Speak-again chip
- * @property {string} commitHint - Hint next to the chips ("「確定」で入力")
+ * @property {string} commitHint - Hint next to the chips, second line ("「確定」で入力")
+ * @property {string} editHint - Hint next to the chips, first line: the kana box can be edited
+ * @property {string} commitHintQwerty - The English strip's hint, second line ("⏎「確定」で入力")
+ * @property {string} editHintQwerty - The English strip's hint, first line: word taps and ← →
  * @property {string} commit - Label of ⏎ while confirming
  * @property {string} header - Header of the top line while a card is open (kana page)
  * @property {string} promptTitle - Download prompt title
@@ -50,13 +53,16 @@ export const VOICE_STRINGS = Object.freeze({
     micMissing: '音声入力（準備が必要）',
     listening: '聞いています',
     transcribing: '文字にしています',
-    recordHint: '文の切れ目ごとに、上に文字が出ます。話し終わったら「停止」を押してください。',
+    recordHint: '文の切れ目ごとに、ここに文字が出ます。話し終わったら「停止」を押してください。',
     stop: '停止',
     cancel: '取消',
     result: '音声入力の結果',
     secondsFormat: '%s 秒',
     retry: 'もう一度話す',
     commitHint: '「確定」で入力',
+    editHint: '文字をタップしてキーで直せます',
+    commitHintQwerty: '⏎「確定」で入力',
+    editHintQwerty: '単語をタップでカーソル・← → で 1 文字',
     commit: '確定',
     header: '音声入力',
     promptTitle: '音声入力を使う準備',
@@ -101,13 +107,16 @@ export const VOICE_STRINGS = Object.freeze({
     micMissing: 'Voice input (setup needed)',
     listening: 'Listening',
     transcribing: 'Transcribing',
-    recordHint: 'Text appears above after each sentence. Press "Stop" when you are done.',
+    recordHint: 'Text appears here after each sentence. Press "Stop" when you are done.',
     stop: 'Stop',
     cancel: 'Cancel',
     result: 'Voice input',
     secondsFormat: '%s s',
     retry: 'Speak again',
     commitHint: 'Press "Enter" to type it',
+    editHint: 'Tap a character, then fix it with the keys',
+    commitHintQwerty: '⏎ "Enter" types it',
+    editHintQwerty: 'Tap a word for the cursor, ← → for one letter',
     commit: 'Enter',
     header: 'Voice input',
     promptTitle: 'Set up voice input',

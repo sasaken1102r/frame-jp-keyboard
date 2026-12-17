@@ -17,7 +17,9 @@
 //   idle         ready to record
 //   recording    listening; the words arrive one utterance at a time
 //   stopping     停止 was pressed; waiting for the last words and `done`
-//   confirm      all words are in; ⏎ (確定) types them, もう一度話す records again, 取消 drops them
+//   confirm      all words are in, in an editable box (a caret; main.js routes the keys' output here
+//                instead of to the app); ⏎ (確定) types the box, もう一度話す records again, 取消 drops it
+import { applyOps, EMPTY_MIRROR, mirrorOf, mirrorText } from './mirror.js';
 import { VOICE_STRINGS } from './voice-strings.js';
 
 /** How long the "ready" and error notices stay up before they clear themselves. */
@@ -42,6 +44,12 @@ export const SPEECH_RMS = 0.02;
  * written: 3 = 0.3 s, longer than a click or a breath.
  */
 export const SPEECH_MIN_SAMPLES = 3;
+/** Keys the confirm box applies to its words (everything else typed there is text). */
+const BOX_KEYS = new Set(['Backspace', 'ArrowLeft', 'ArrowRight']);
+/** Keys that still reach the app while the box is open: closing the keyboard. */
+export const BOX_PASS_KEYS = Object.freeze(['VKClose', 'VKDone']);
+/** Punctuation that a word tap in the English box stops in front of ("eight." -> after "eight"). */
+const WORD_TAIL = /[.,!?;:]+$/;
 /** Progress samples older than this are not used for the time-left estimate. */
 const RATE_WINDOW_MS = 5000;
 /** The time left is shown once the estimate rests on at least this much time. */
@@ -77,7 +85,7 @@ const RATE_MIN_MS = 1000;
  * @property {number[]} levels - Bar heights 0..1, oldest first (LEVEL_BARS long; frozen after 停止)
  * @property {boolean} pending - Speech was heard (SPEECH_RMS for SPEECH_MIN_SAMPLES levels in a row) after
  *   the last text arrived: words not written yet, shown as animated dots after the text (recording only)
- * @property {string} hint - Hint under the bars
+ * @property {string} hint - Hint shown in the word box until the first words arrive (kana page)
  * @property {string} text - Words received so far
  * @property {string} stop - Stop button label
  * @property {string} cancel - Cancel button label
@@ -87,10 +95,16 @@ const RATE_MIN_MS = 1000;
  * @typedef {object} VoiceConfirmView
  * @property {string} title - Header ("音声入力の結果")
  * @property {string} duration - Recording length ("9 秒")
- * @property {string} text - All the words, joined
+ * @property {string} text - The words in the box (as edited)
+ * @property {number} caret - Caret in the box, in characters (code points)
+ * @property {boolean} caretShown - The caret was placed or used (drawn, with an accent border); until
+ *   then it waits invisibly at the end
  * @property {string} retry - Speak-again chip label
  * @property {string} cancel - Cancel chip label
- * @property {string} hint - "「確定」で入力"
+ * @property {string} hint - "「確定」で入力" (kana box)
+ * @property {string} editHint - "文字をタップしてキーで直せます" (kana box)
+ * @property {string} hintQwerty - "⏎「確定」で入力" (English strip)
+ * @property {string} editHintQwerty - "単語をタップでカーソル・← → で 1 文字" (English strip)
  */
 
 /**
@@ -103,7 +117,7 @@ const RATE_MIN_MS = 1000;
  * @property {VoiceConfirmView|null} confirm - Confirm takeover
  * @property {VoiceCard|null} card - Card or notice to draw
  * @property {string} header - Top-line text while a card is open (kana page)
- * @property {boolean} keysInert - Keys do nothing (⏎ still commits when enterLabel is set)
+ * @property {boolean} keysInert - Keys do nothing (recording; while confirming they edit the box)
  * @property {boolean} keysDim - Draw the keys dimmed (recording)
  * @property {string|null} enterLabel - Label of ⏎ while it commits the voice text, else null
  */
@@ -118,24 +132,55 @@ const RATE_MIN_MS = 1000;
  */
 const fmt = (template, value) => template.replace('%s', String(value));
 
-/** An ASCII letter or digit (the only case where two utterances are joined with a space). */
+/** An ASCII letter or digit (a part starting with one may need a space before it). */
 const ASCII_WORD = /[A-Za-z0-9]/;
+/** What may end the previous part for a space to go in: an ASCII letter, digit or sentence mark. */
+const ASCII_END = /[A-Za-z0-9.,!?;:]/;
 
 /**
- * Join recognized utterances the way speech.cpp itself does: one ASCII space only when the previous
- * part ends and the next starts with an ASCII letter or digit; otherwise they are joined directly.
+ * Join recognized utterances: one ASCII space when the previous part ends with an ASCII letter,
+ * digit or sentence mark (. , ! ? ; :) and the next starts with an ASCII letter or digit, so English
+ * sentences do not run together ("tonight.I'll"); otherwise (Japanese) they are joined directly.
  * @param {string[]} parts - Utterances, in order (already trimmed)
  * @returns {string} Joined text
  * @example
  * joinUtterances(['Hello', 'world.']) // "Hello world."
+ * joinUtterances(['Hi.', 'OK']) // "Hi. OK"
  * joinUtterances(['今日は。', 'OK']) // "今日は。OK"
  */
 export const joinUtterances = (parts) => parts.reduce((joined, part) => {
   if (!part) return joined;
   if (!joined) return part;
-  const space = ASCII_WORD.test(joined.at(-1)) && ASCII_WORD.test(part[0]);
+  const space = ASCII_END.test(joined.at(-1)) && ASCII_WORD.test(part[0]);
   return `${joined}${space ? ' ' : ''}${part}`;
 }, '');
+
+/**
+ * Where a tap on a word of the English box puts the caret: after the word (in front of trailing
+ * punctuation such as "." or ","), or before it when the caret is already there (a second tap); a
+ * tap on a space puts it at that space, a tap past the end at the end.
+ * @param {string} text - The box's words
+ * @param {number} index - Tapped character (code point index)
+ * @param {number|null} caret - Current caret, or null while it is not shown
+ * @returns {number} New caret
+ * @example
+ * wordCaret('at eight. OK', 4, null) // 8 (after "eight", before ".")
+ * wordCaret('at eight. OK', 4, 8) // 3 (before "eight")
+ */
+export const wordCaret = (text, index, caret) => {
+  const chars = Array.from(text);
+  if (index >= chars.length) return chars.length;
+  const at = Math.max(0, index);
+  if (/\s/.test(chars[at])) return at;
+  let start = at;
+  let end = at;
+  while (start > 0 && !/\s/.test(chars[start - 1])) start -= 1;
+  while (end < chars.length && !/\s/.test(chars[end])) end += 1;
+  const tail = chars.slice(start, end).join('').match(WORD_TAIL)?.[0].length ?? 0;
+  // A "word" of punctuation only (". . .") keeps its end.
+  const after = end - tail > start ? end - tail : end;
+  return caret === after ? start : after;
+};
 
 /**
  * Format a duration as m:ss.
@@ -210,6 +255,11 @@ const byteCount = (value) => (typeof value === 'number' && Number.isFinite(value
  *   tapRetry: () => void,
  *   tapAction: (id: string) => void,
  *   commit: () => boolean,
+ *   take: () => string,
+ *   edit: (ops: import('./composer.js').OutputOp[]) => import('./composer.js').OutputOp[],
+ *   setCaret: (index: number) => void,
+ *   tapWord: (index: number) => void,
+ *   readonly beforeCaret: string,
  *   closeKeyboard: () => void,
  *   destroy: () => void,
  *   receive: (message: object) => void,
@@ -249,6 +299,10 @@ export const createVoice = ({
   let stoppedAt = 0;
   /** @type {string[]} Utterances of the current recording. */
   let parts = [];
+  /** @type {import('./mirror.js').Mirror} The words being confirmed, as edited, with the caret. */
+  let box = EMPTY_MIRROR;
+  /** The box's caret has been placed or used (it is drawn from then on). */
+  let caretShown = false;
   /** @type {number[]} */
   let levels = new Array(LEVEL_BARS).fill(0);
   /** Consecutive speech levels so far (SPEECH_RMS), and whether speech came after the last text. */
@@ -338,6 +392,8 @@ export const createVoice = ({
     setNotice(null);
     session += 1;
     parts = [];
+    box = EMPTY_MIRROR;
+    caretShown = false;
     levels = new Array(LEVEL_BARS).fill(0);
     speechRun = 0;
     pending = false;
@@ -373,6 +429,8 @@ export const createVoice = ({
    */
   const endRecording = (message) => {
     parts = [];
+    box = EMPTY_MIRROR;
+    caretShown = false;
     setNotice(message ? { kind: 'notice', title: message } : null);
     go('idle');
   };
@@ -491,17 +549,76 @@ export const createVoice = ({
   };
 
   /**
-   * 確定 (⏎ while confirming): type the words through the normal output, then back to idle.
+   * 確定 for the caller to type: the box's words, and back to idle. main.js calls this inside the
+   * input method's queue, so the words go out after everything typed into the box before ⏎.
+   * @returns {string} The words ('' when not confirming, or when everything was deleted)
+   * @example
+   * voice.take() // "今日は。"
+   */
+  const take = () => {
+    if (phase !== 'confirm') return '';
+    const text = mirrorText(box);
+    endRecording();
+    return text;
+  };
+
+  /**
+   * 確定 (⏎ while confirming): type the box's words through the normal output, then back to idle.
    * @returns {boolean} True when there was something to commit
    * @example
    * voice.commit()
    */
   const commitText = () => {
-    if (phase !== 'confirm') return false;
-    const text = joinUtterances(parts);
-    endRecording();
+    const text = take();
     if (text) commit(text);
     return !!text;
+  };
+
+  /**
+   * Apply output meant for the app to the box instead (main.js routes it here while confirming):
+   * text goes in at the caret, ⌫ / ← / → edit and move; other keys (⏎, ↑ / ↓, chords) are dropped,
+   * except closing the keyboard, which is handed back to go to the app.
+   * @param {import('./composer.js').OutputOp[]} ops - Operations
+   * @returns {import('./composer.js').OutputOp[]} Operations that must still go to the app
+   * @example
+   * voice.edit([{ key: 'Backspace' }, { text: '時' }]) // []
+   */
+  const edit = (ops) => {
+    if (phase !== 'confirm') return ops;
+    const own = ops.filter((op) => 'text' in op || ('key' in op && BOX_KEYS.has(op.key)));
+    if (own.length) {
+      box = applyOps(box, own).mirror;
+      caretShown = true;
+      changed();
+    }
+    return ops.filter((op) => 'key' in op && BOX_PASS_KEYS.includes(op.key));
+  };
+
+  /**
+   * Put the box's caret before a character (a tap on the kana box).
+   * @param {number} index - Caret position, 0..length (clamped)
+   * @returns {void}
+   * @example
+   * voice.setCaret(3)
+   */
+  const setCaret = (index) => {
+    if (phase !== 'confirm') return;
+    const caret = Math.min(box.chars.length, Math.max(0, Math.trunc(index) || 0));
+    box = { chars: box.chars, caret };
+    caretShown = true;
+    changed();
+  };
+
+  /**
+   * A tap on a character of the English box: the caret goes after its word (see wordCaret).
+   * @param {number} index - Tapped character
+   * @returns {void}
+   * @example
+   * voice.tapWord(4)
+   */
+  const tapWord = (index) => {
+    if (phase !== 'confirm') return;
+    setCaret(wordCaret(mirrorText(box), index, caretShown ? box.caret : null));
   };
 
   /**
@@ -689,8 +806,14 @@ export const createVoice = ({
       case 'done':
         if (!recording || stale) break;
         if (!stoppedAt) stoppedAt = now(); // stopped by the injector (120 s limit)
-        if (parts.length) go('confirm');
-        else endRecording(t.nothingHeard);
+        if (parts.length) {
+          // The words become one editable text, the caret waiting (unseen) at its end.
+          box = mirrorOf(joinUtterances(parts));
+          caretShown = false;
+          go('confirm');
+        } else {
+          endRecording(t.nothingHeard);
+        }
         break;
       case 'cancelled':
         // during: 'download' answers our cancelDownload (already back to missing).
@@ -810,14 +933,19 @@ export const createVoice = ({
       confirm: confirm ? {
         title: t.result,
         duration: fmt(t.secondsFormat, Math.max(1, Math.round((stoppedAt - startedAt) / 1000))),
-        text,
+        text: mirrorText(box),
+        caret: box.caret,
+        caretShown,
         retry: t.retry,
         cancel: t.cancel,
         hint: t.commitHint,
+        editHint: t.editHint,
+        hintQwerty: t.commitHintQwerty,
+        editHintQwerty: t.editHintQwerty,
       } : null,
       card: currentCard(),
       header: t.header,
-      keysInert: recording || confirm,
+      keysInert: recording,
       keysDim: recording,
       enterLabel: confirm ? t.commit : null,
     };
@@ -838,6 +966,14 @@ export const createVoice = ({
     tapRetry,
     tapAction,
     commit: commitText,
+    take,
+    edit,
+    setCaret,
+    tapWord,
+    /** The box's words before the caret (main.js gives them to the direct composer, for ゛゜小). */
+    get beforeCaret() {
+      return box.chars.slice(0, box.caret).join('');
+    },
     closeKeyboard,
     destroy,
     receive,

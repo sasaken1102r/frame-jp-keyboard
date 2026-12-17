@@ -237,26 +237,23 @@ export const OVERLAY_CSS = `
 /* Recording / confirm on the kana page: the candidate area, the top line and the bar change. */
 .fjk-left.fjk-voicing .fjk-cands, .fjk-left.fjk-voicing .fjk-placeholder,
 .fjk-root.fjk-vline-on .fjk-preedit { display: none; }
+/* The top line's header (confirm, cards). */
 .fjk-vline {
   flex: 1 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; gap: 8px; padding: 0 4px;
-  overflow: hidden; white-space: nowrap; font-size: 18px;
+  overflow: hidden; white-space: nowrap; font-size: 13px; color: var(--dim);
 }
-.fjk-vline { justify-content: flex-end; } /* recording: the newest words stay in view, older ones are cut at the left */
-.fjk-vline-text { flex: 0 0 auto; }
-.fjk-vline.fjk-vline-header { justify-content: flex-start; }
-.fjk-vline.fjk-vline-header { font-size: 13px; color: var(--dim); }
-.fjk-vline.fjk-vline-header .fjk-vline-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fjk-vline-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .fjk-vline-meta { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 .fjk-vpanel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; padding: 6px 6px 0; overflow: hidden; }
 .fjk-vrec, .fjk-vconf { display: flex; flex-direction: column; min-height: 0; }
+.fjk-vrec { flex: 1 1 0; padding-bottom: 6px; }
 .fjk-vconf { flex: 1 1 0; gap: 8px; padding-bottom: 6px; }
 .fjk-vhead { display: flex; align-items: center; gap: 7px; font-size: 14px; white-space: nowrap; }
-.fjk-vtitle { flex: 0 0 auto; }
 .fjk-velapsed { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
 .fjk-vdot { flex: 0 0 9px; width: 9px; height: 9px; border-radius: 50%; background: #e0574b; animation: fjk-pulse 1.2s ease-in-out infinite; }
 .fjk-vstopping .fjk-vdot { animation: none; background: var(--dim); }
-/* "The model is working": three dots lit in turn (CSS only; still with reduced motion). After the
-   title while transcribing, and after the words while speech waits to be written (pending). */
+/* "The model is working": three dots lit in turn (CSS only; still with reduced motion). In place
+   of the waveform while transcribing, and after the words while speech waits to be written (pending). */
 .fjk-vdots { flex: 0 0 auto; display: inline-flex; align-items: center; align-self: center; gap: 3px; margin-left: 4px; }
 .fjk-vdots > span {
   width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: 0.25;
@@ -268,21 +265,40 @@ export const OVERLAY_CSS = `
 @media (prefers-reduced-motion: reduce) { .fjk-vdots > span { animation: none; opacity: 0.7; } }
 .fjk-vhead .fjk-vdots { display: none; }
 .fjk-vhead.fjk-vstopping .fjk-vdots { display: inline-flex; }
-/* After 停止 the waveform stands still, dimmed; the strip shows the dots in its place. */
-.fjk-vrec.fjk-vstopping .fjk-vlevels { opacity: 0.35; }
+/* After 停止 the dots take the waveform's place. */
 .fjk-vhead-mini.fjk-vstopping .fjk-vlevels-mini { display: none; }
 /* Same width as the 14 bars (14 x 4 px + 13 x 2 px), so the words beside them do not move. */
 .fjk-vhead-mini .fjk-vdots { width: 82px; margin-left: 0; justify-content: center; }
 @keyframes fjk-pulse { 50% { opacity: 0.3; } }
-.fjk-vlevels { flex: 0 0 60px; margin: 8px 0; display: flex; align-items: center; justify-content: center; gap: 3px; }
-.fjk-vlevel { flex: 0 0 5px; width: 5px; height: 4px; border-radius: 3px; background: #e8eaed; transition: height 90ms linear; }
-.fjk-vhint { font-size: 12px; line-height: 1.55; color: var(--dim); }
+.fjk-vlevel { background: #e8eaed; transition: height 90ms linear; }
+/* The kana panel's top line while recording: the listening line, the time at the right end. */
+.fjk-topline .fjk-vhead { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0 4px; }
 /* The words fill the rest of the candidate area; longer text scrolls (a laser drag, like the
    candidate grid: see ui.js's moveGesture), starting at the end. */
 .fjk-vtext {
   flex: 0 1 auto; min-height: 0; overflow: hidden; padding: 6px 9px; border-radius: 8px; background: #24262a;
   border: 1px solid #3c4043; font-size: 15px; line-height: 1.45; color: var(--text);
 }
+/* While recording the words take the whole candidate area; the hint shows until the first words. */
+.fjk-vtext.fjk-vrec-text { flex: 1 1 0; }
+/* Words scrolled out above: the top edge fades (only then; see ui.js's syncRecordFade). */
+.fjk-vtext.fjk-vrec-text.fjk-vfade {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 28px);
+}
+.fjk-vtext .fjk-vdots { vertical-align: middle; }
+.fjk-vhint { font-size: 13px; line-height: 1.55; color: var(--dim); }
+/* The words being confirmed, editable: one span per character (taps place the caret, see ui.js's
+   boxIndexAt); the border turns accent once the caret is placed or a reading is typed into it. */
+.fjk-vbox { position: relative; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; }
+.fjk-vbox.fjk-vediting { border-color: var(--accent); }
+.fjk-vcaret, .fjk-vbox .fjk-caret {
+  display: inline-block; width: 2px; height: 1.15em; margin: 0 -1px; vertical-align: -0.2em;
+  background: var(--accent); animation: fjk-blink 1s steps(1) infinite;
+}
+.fjk-vbox .fjk-pre { color: var(--accent); text-decoration-color: var(--accent); text-decoration-thickness: 2px; }
+.fjk-vbox .fjk-seg { color: var(--accent-text); text-decoration-color: var(--accent-text); }
+@media (prefers-reduced-motion: reduce) { .fjk-vcaret, .fjk-vbox .fjk-caret { animation: none; } }
 .fjk-vchips { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
 .fjk-vbtn {
   flex: 0 0 auto; height: 30px; padding: 0 10px; display: flex; align-items: center; justify-content: center; gap: 5px;
@@ -296,7 +312,18 @@ export const OVERLAY_CSS = `
 .fjk-vbtn.fjk-vstop.fjk-pressed { background: #8c1d18; }
 .fjk-vbtn.fjk-vdisabled { opacity: 0.45; }
 .fjk-vsquare { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
-.fjk-vcommit-hint { flex: 1 1 auto; min-width: 0; text-align: right; font-size: 11px; color: var(--dim); white-space: nowrap; }
+.fjk-vcommit-hint { flex: 1 1 auto; min-width: 0; text-align: right; font-size: 11px; line-height: 1.3; color: var(--dim); white-space: nowrap; }
+.fjk-vhint-line { display: block; overflow: hidden; text-overflow: ellipsis; }
+/* The kana panel is narrow: the first line of its hint wraps (evenly) rather than being cut. */
+.fjk-vchips .fjk-vhint-line { white-space: normal; text-wrap: balance; }
+/* A reading typed into the kana box: the box keeps about three lines at the top, the candidates
+   fill the space below it, and もう一度話す / 取消 step aside until the reading is committed. */
+.fjk-left.fjk-vcomposing > .fjk-topline { order: -2; }
+.fjk-left.fjk-vcomposing > .fjk-vpanel { order: -1; flex: 0 1 auto; }
+.fjk-left.fjk-voicing.fjk-vcomposing .fjk-cands { display: flex; }
+.fjk-vcomposing .fjk-vconf { flex: 0 1 auto; padding-bottom: 0; }
+.fjk-vcomposing .fjk-vchips { display: none; }
+.fjk-vcomposing .fjk-vconf > .fjk-vtext { max-height: 78px; }
 /* Keys while recording: dimmed (and inert, see ui.js's startGesture). */
 .fjk-root.fjk-voice-dim .fjk-pages { opacity: 0.4; }
 /* Recording / confirm on the full-width pages: the strip shows only the voice line. */
@@ -312,6 +339,16 @@ export const OVERLAY_CSS = `
   background: #202124; border: 1px solid #2f3236; font-size: 17px; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Confirming: the strip grows to two lines; the words wrap in their box, もう一度話す / 取消 and
+   the hint stand at its right. */
+.fjk-suggest.fjk-vconfirm { flex-basis: 64px; height: 64px; }
+.fjk-vstrip-box {
+  flex: 1 1 0; min-width: 0; align-self: stretch; margin: 3px 0; padding: 3px 10px;
+  font-size: 17px; line-height: 1.4;
+}
+.fjk-vstrip-side { flex: 0 0 auto; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+.fjk-vstrip-side-row { display: flex; justify-content: flex-end; gap: 6px; }
+.fjk-vstrip-side .fjk-vbtn { height: 28px; }
 /* Recording: the newest words stay in view; the start is cut at the left. */
 .fjk-vstrip-text.fjk-vtail { display: flex; justify-content: flex-end; text-overflow: clip; }
 .fjk-vstrip-words { flex: 0 0 auto; }

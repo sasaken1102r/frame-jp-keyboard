@@ -62,6 +62,77 @@ const exercise = async (code) => {
   api.voice.receive({ type: 'done' });
   const voiced = (await api.debug.key('enter')).output;
   assert.equal(voiced.at(-1).text, '音声でOK');
+  // Fixing the words in the confirm box: whatever is typed there never reaches the app; ⏎ (確定)
+  // types the fixed words once, as one text.
+  /**
+   * Record one utterance and stop, ending in confirm.
+   * @param {string} text - Utterance
+   * @returns {void}
+   * @example
+   * speak('今日は。')
+   */
+  const speak = (text) => {
+    api.voice.tapMic();
+    api.voice.receive({ type: 'listening' });
+    api.voice.receive({ type: 'text', text });
+    api.voice.tapStop();
+    api.voice.receive({ type: 'done' });
+  };
+  api.debug.page('kana');
+  const sent = api.debug.state().output.length;
+  speak('今夜は8字に集合。');
+  await api.debug.voiceCaret(3); // after 今夜は
+  await api.debug.key('modify'); // ゛ on a recognized character
+  assert.equal(api.voice.view.confirm.text, '今夜ば8字に集合。');
+  await api.debug.key('undo');
+  await api.debug.voiceCaret(5); // after 字
+  await api.debug.key('backspace');
+  await api.debug.type('じ');
+  await api.debug.key('space');
+  await api.debug.select(1); // 感じ goes into the box at the caret
+  await api.debug.key('left');
+  await api.debug.key('right');
+  await api.debug.key('space'); // a space typed into the box
+  await api.debug.key('backspace');
+  await api.debug.key('cut'); // acts on the app: ignored while confirming
+  const boxed = api.voice.view.confirm;
+  assert.equal(boxed.text, '今夜は8感じに集合。');
+  assert.equal(boxed.caret, 6); // after 感じ
+  assert.equal(api.debug.state().output.length, sent, 'nothing typed into the box reached the app');
+  const fixed = (await api.debug.key('enter')).output.slice(sent);
+  assert.equal(JSON.stringify(fixed), JSON.stringify([{ text: '今夜は8感じに集合。' }]));
+  assert.equal(api.voice.phase, 'idle');
+  api.debug.page('qwerty');
+  speak('at eight. OK');
+  await api.debug.voiceCaret(5, true); // a tap on "eight": after it, before "."
+  const typedEnglish = await api.debug.english('y');
+  assert.equal(typedEnglish.composing, '');
+  assert.equal(typedEnglish.suggestions.length, 0);
+  assert.equal(api.debug.state().output.length, sent + 1);
+  const fixedEnglish = (await api.debug.key('enter')).output.slice(sent + 1);
+  assert.equal(JSON.stringify(fixedEnglish), JSON.stringify([{ text: 'at eighty. OK' }]));
+  speak('abc');
+  const closed = (await api.debug.key('close')).output.slice(sent + 2);
+  assert.equal(JSON.stringify(closed), JSON.stringify([{ key: 'VKClose' }]), 'closing the keyboard still reaches the app');
+  api.voice.tapCancel();
+  // ⏎ with a reading in the box commits the reading into the box; 取消 drops a reading typed there.
+  api.debug.page('kana');
+  speak('abc');
+  await api.debug.type('か');
+  await api.debug.key('enter');
+  assert.equal(api.voice.view.confirm.text, 'abcか');
+  await api.debug.type('き');
+  await api.debug.voice('cancel');
+  assert.equal(api.voice.phase, 'idle');
+  assert.equal(api.debug.state().view.phase, 'idle');
+  assert.equal(api.debug.state().output.length, sent + 3, 'nothing went to the app');
+  // A reading typed before the mic goes to the app first.
+  await api.debug.type('く');
+  await api.debug.voice('mic');
+  assert.equal(api.voice.phase, 'recording');
+  assert.equal(api.debug.state().output.at(-1).text, 'く');
+  await api.debug.voice('cancel');
+  const voiceEdit = { boxed, fixed, fixedEnglish, closed };
   api.updater.tapIndicator();
   assert.equal(updates.at(-1).action, 'check');
   api.updater.receive({ source: 'check', forced: true, answer: { status: 'up-to-date' } });
@@ -77,7 +148,7 @@ const exercise = async (code) => {
   await Promise.resolve();
   assert.equal(scope.__fjk, undefined);
   assert.equal(intervals.size, 0);
-  return JSON.parse(JSON.stringify({ keys, debugKeys, kana, english, accepted, updates, voiceActions, voiced }));
+  return JSON.parse(JSON.stringify({ keys, debugKeys, kana, english, accepted, updates, voiceActions, voiced, voiceEdit }));
 };
 
 test('minified bundle preserves the injector API, kana conversion, English suggestions and reinjection', async () => {
