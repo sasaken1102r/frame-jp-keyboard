@@ -26,11 +26,12 @@ test('requests carry an id and the reply resolves the matching call', async () =
   const { scope, requests } = fakeScope((r) => (r.op === 'convert' ? { ok: true, segments: [{ reading: r.reading, candidates: ['漢字'] }] } : { ok: true }));
   const client = createAnthyClient({ scope });
   assert.equal(await client.init(), true);
-  const [a, b] = await Promise.all([client.convert('かんじ'), client.convert('かな', [2])]);
+  const [a, b] = await Promise.all([client.convert('かんじ'), client.convert('かな', [2], '前の文')]);
   assert.deepEqual(a, [{ reading: 'かんじ', candidates: ['漢字'] }]);
   assert.equal(b[0].reading, 'かな');
   assert.deepEqual(requests.map((r) => r.op), ['hello', 'convert', 'convert']);
   assert.deepEqual(requests[2].lengths, [2]);
+  assert.equal(requests[2].context, '前の文');
   assert.equal(new Set(requests.map((r) => r.id)).size, 3);
   assert.ok(client.info.requests === 3 && client.info.pending === 0);
   client.destroy();

@@ -1,0 +1,25 @@
+# Copied to src/fjk/ of a Mozc checkout by scripts/build-convert-runtime.sh.
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+cc_binary(
+    name = "fjk-convert",
+    srcs = ["fjk_convert.cc"],
+    deps = [
+        "//base:init_mozc",
+        "//base:system_util",
+        "//composer",
+        "//config:character_form_manager",
+        "//config:config_handler",
+        "//converter:attribute",
+        "//converter:converter_interface",
+        "//converter:segments",
+        "//engine",
+        "//engine:engine_factory",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//request:conversion_request",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+)

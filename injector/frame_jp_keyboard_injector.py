@@ -8,8 +8,9 @@ is new (Steam restarted) or window.__fjk is missing (the context reloaded), it e
 CDP being unreachable or Steam restarting is normal: it waits with backoff and tries again.
 Console lines starting with "[fjk]" are forwarded to stdout (journald).
 
-It also serves kana-kanji conversion to the page with libanthy (see Anthy below) through a CDP
-binding named fjkAnthy, so the keyboard does not depend on IBus.
+It also serves kana-kanji conversion to the page through a CDP binding named fjkAnthy, so the keyboard
+does not depend on IBus: with Mozc and a small language model (frame_jp_mozc.py and convert/, next
+to this script), or with the system's libanthy (see Anthy below) when Mozc is missing or fails.
 
 And it drives frame-updater (vendor/frame-updater, copied next to this script as frame-update.sh
 and frame_update.py): a forced check/install requested from the page (see src/update.js) arrives
@@ -21,7 +22,7 @@ through a third binding, fjkVoice, and hears back through window.__fjk.voice.rec
 
 Usage:
   frame_jp_keyboard_injector.py [--bundle PATH] [--once] [--devtools URL] [--no-console] [--anthy-selftest]
-                                [--voice-selftest WAV]
+                                [--convert-selftest] [--voice-selftest WAV]
 """
 from __future__ import annotations
 
@@ -52,6 +53,13 @@ try:
     import frame_jp_voice
 except ImportError:
     frame_jp_voice = None  # type: ignore[assignment]
+
+try:
+    # Conversion with Mozc, installed next to this script by install.sh. Optional: without it (or
+    # without its executable) conversions come from libanthy.
+    import frame_jp_mozc
+except ImportError:
+    frame_jp_mozc = None  # type: ignore[assignment]
 
 DEFAULT_DEVTOOLS = "http://127.0.0.1:8080"
 DEFAULT_BUNDLE = Path.home() / ".local/share/frame-jp-keyboard/bundle.js"
@@ -265,7 +273,8 @@ class CdpSession:
 
 
 # ---------------------------------------------------------------------------------------------
-# Kana-kanji conversion with libanthy (the same library and learning data ibus-anthy uses).
+# Kana-kanji conversion with libanthy (the same library and learning data ibus-anthy uses). Only the
+# fallback for frame_jp_mozc.py, which converts far better; both answer the same requests.
 #
 # The page asks for conversions through a CDP binding (Runtime.addBinding "fjkAnthy"): it calls
 # fjkAnthy(JSON) and we answer with Runtime.evaluate("__fjkAnthyReply(JSON)"). Every request is
@@ -456,6 +465,53 @@ def get_anthy():
     return _anthy
 
 
+_mozc = None
+
+
+def get_mozc():
+    """The Mozc converter, or None when it is not installed or keeps failing."""
+    global _mozc
+    if frame_jp_mozc is None:
+        return None
+    if _mozc is None:
+        _mozc = frame_jp_mozc.Mozc(log.info)
+    return _mozc if _mozc.available else None
+
+
+async def conversion_ready() -> bool:
+    """Whether any engine can convert (starts Mozc, so the first key does not wait for it)."""
+    mozc = get_mozc()
+    if mozc is not None and await mozc.start():
+        log.info(f"mozc started ({'with' if mozc.ranks else 'without'} the language model): "
+                 "kana-kanji conversion is served to the page")
+        return True
+    return get_anthy() is not None
+
+
+async def fetch_conversion_files() -> None:
+    """Get Mozc's files in the background if they are missing, and switch to them from libanthy."""
+    global _mozc
+    if frame_jp_mozc is None or not await frame_jp_mozc.fetch_missing(log.info):
+        return
+    log.info("got the conversion files")
+    previous, _mozc = _mozc, None  # a new one: the old may have given up, or run replaced files
+    if previous is not None:
+        await previous.close()
+    await conversion_ready()
+
+
+async def convert_request(request: dict) -> dict:
+    """Answer one conversion request with Mozc, or with libanthy when Mozc cannot."""
+    mozc = get_mozc()
+    if mozc is not None:
+        try:
+            return await mozc.handle(request)
+        except frame_jp_mozc.MozcError:
+            pass  # logged there (without the text)
+    anthy = get_anthy()
+    return {"ok": False, "error": "unavailable"} if anthy is None else anthy.handle(request)
+
+
 async def serve_binding(session, params: dict) -> None:
     """Answer one fjkAnthy(...) call from the page."""
     if params.get("name") != ANTHY_BINDING_NAME:
@@ -464,14 +520,10 @@ async def serve_binding(session, params: dict) -> None:
     try:
         request = json.loads(params.get("payload", "{}"))
         reply["id"] = request.get("id")
-        anthy = get_anthy()
-        if anthy is None:
-            reply["error"] = "unavailable"
-        else:
-            reply.update(anthy.handle(request))
+        reply.update(await convert_request(request))
     except Exception as error:  # a bad request must never stop the service; log the kind only
         reply["error"] = type(error).__name__
-        log.info(f"anthy request failed: {type(error).__name__}")
+        log.info(f"conversion request failed: {type(error).__name__}")
     expression = f"globalThis.{REPLY_FUNCTION} && globalThis.{REPLY_FUNCTION}({json.dumps(reply)})"
     params_out = {"expression": expression}
     if params.get("executionContextId") is not None:
@@ -513,6 +565,30 @@ def anthy_selftest() -> int:
             "ms": {"convert": round(convert_ms, 2), "predict": round(predict_ms, 2),
                    "resize": round(resize_ms, 2), "reloadWithLengths": round(reload_ms, 2)},
         }, ensure_ascii=False))
+    return 0
+
+
+async def convert_selftest() -> int:
+    """Convert and predict a few readings with Mozc and print timings. Never commits (learning untouched)."""
+    mozc = get_mozc()
+    if mozc is None or not await mozc.start():
+        log.info("the conversion files (convert/) are not installed next to this script, or do not start")
+        return 1
+    for reading in ["かんじ", "きょうはいいてんきですね", "すまほのがめんがわれた", "くすりがよくきく", "ほてるにとまる"]:
+        start = time.perf_counter()
+        segments = (await mozc.handle({"op": "convert", "reading": reading}))["segments"]
+        convert_ms = (time.perf_counter() - start) * 1000
+        start = time.perf_counter()
+        predictions = (await mozc.handle({"op": "predict", "reading": reading}))["predictions"]
+        predict_ms = (time.perf_counter() - start) * 1000
+        print(json.dumps({
+            "reading": reading,
+            "whole": "".join(s["candidates"][0] if s["candidates"] else s["reading"] for s in segments),
+            "segments": [s["reading"] for s in segments],
+            "predictions": predictions[:3],
+            "ms": {"convert": round(convert_ms, 2), "predict": round(predict_ms, 2)},
+        }, ensure_ascii=False))
+    await mozc.close()
     return 0
 
 
@@ -634,7 +710,7 @@ async def watch_target(http: aiohttp.ClientSession, target: dict, args: argparse
         await session.call("Runtime.enable")  # console forwarding and binding events
         # Bindings live as long as this session (each new connection adds them again) and are
         # exposed to every context of the target, including one reloaded before a re-injection.
-        if get_anthy() is not None:
+        if await conversion_ready():
             # The page calls fjkAnthy(...) for conversions.
             await session.add_binding(ANTHY_BINDING_NAME)
         # The page calls fjkUpdateBridge(...) for a forced check or an install.
@@ -673,6 +749,7 @@ async def run_service(args: argparse.Namespace) -> None:
     voice = frame_jp_voice.VoiceService(log.info) if frame_jp_voice is not None else None
     if voice is None:
         log.info("voice module (frame_jp_voice.py) not found next to this script; voice input is disabled")
+    fetching = asyncio.create_task(fetch_conversion_files())  # noqa: F841 (a task needs a reference to live)
     timeout = aiohttp.ClientTimeout(total=None, connect=5, sock_read=None)
     async with aiohttp.ClientSession(timeout=timeout) as http:
         while True:
@@ -719,6 +796,8 @@ def main() -> None:
     parser.add_argument("--no-console", action="store_true", help="do not forward [fjk] console lines")
     parser.add_argument("--anthy-selftest", action="store_true",
                         help="convert a few words with libanthy and print timings (never commits), then exit")
+    parser.add_argument("--convert-selftest", action="store_true",
+                        help="convert a few sentences with Mozc and print timings (never commits), then exit")
     parser.add_argument("--voice-selftest", type=Path, metavar="WAV",
                         help="recognize WAV with the downloaded voice files, print the text, time and peak memory, then exit")
     args = parser.parse_args()
@@ -726,6 +805,8 @@ def main() -> None:
     try:
         if args.anthy_selftest:
             sys.exit(anthy_selftest())
+        if args.convert_selftest:
+            sys.exit(asyncio.run(convert_selftest()))
         if args.voice_selftest:
             if frame_jp_voice is None:
                 log.info("voice module (frame_jp_voice.py) not found next to this script")

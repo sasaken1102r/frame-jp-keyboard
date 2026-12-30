@@ -290,7 +290,7 @@ const install = () => {
     predictions: settings.predictions,
   });
 
-  /** Kana-kanji conversion served by the injector (libanthy); no IBus is involved. */
+  /** Kana-kanji conversion served by the injector (Mozc, or libanthy); no IBus is involved. */
   /** @type {ReturnType<typeof createAnthyClient>|null} */
   let engine = null;
   if (settings.conversion) {
@@ -298,9 +298,9 @@ const install = () => {
     engine.init().then((ok) => {
       if (ok && api.state !== 'uninstalled') {
         ime.attachEngine(engine);
-        log('conversion ready (libanthy via the injector)');
+        log('conversion ready (served by the injector)');
       } else if (!ok) {
-        warn('conversion backend unavailable (injector too old or libanthy missing); typing hiragana directly');
+        warn('conversion backend unavailable (injector too old, or no converter installed); typing hiragana directly');
       }
     });
   } else {
@@ -1189,8 +1189,8 @@ const install = () => {
       return { sameTask, domMs: Math.round(domMs * 10) / 10, drawnMs: Math.round(drawnMs * 10) / 10, frames, anthyMs: Math.round(performance.now() - t0) };
     },
     /**
-     * Measure the round trip page -> injector (libanthy) -> page with conversions and predictions
-     * only (nothing is typed or committed, so anthy learns nothing).
+     * Measure the round trip page -> injector -> page with conversions and predictions
+     * only (nothing is typed or committed, so nothing is learned).
      * @param {number} [count=12] - Number of requests
      * @returns {Promise<object>} Round-trip times in ms
      * @example

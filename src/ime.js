@@ -5,9 +5,10 @@
 //   composing   kana typed but not converted: the reading lives here (mirror.js), shown at once
 //   converting  after 変換 or a candidate tap: segments with candidates from the conversion backend
 //
-// The backend (anthy-client.js: libanthy in the injector) answers self-contained requests in a few
+// The backend (anthy-client.js: Mozc in the injector) answers self-contained requests in a few
 // milliseconds, so there are no key strokes to keep in sync and no preview to abort: live
-// candidates are simply requested for the current reading and dropped if the reading changed.
+// candidates are simply requested for the current reading and dropped if the reading changed. Each
+// request carries the text we typed right before the reading, which helps to choose homophones.
 // Nothing reaches the target until a commit, and every commit of anthy's output is reported back
 // so anthy learns it (the stock keyboard learns the same way). Without a backend, kana are typed
 // directly as hiragana.
@@ -230,7 +231,7 @@ export const createIme = ({
     const t0 = now();
     try {
       const [segments, predicted] = await Promise.all([
-        active.convert(reading),
+        active.convert(reading, undefined, direct.tail),
         predictions ? active.predict(reading).catch(() => []) : Promise.resolve([]),
       ]);
       stats.lastMs = now() - t0;
@@ -321,7 +322,7 @@ export const createIme = ({
    */
   const startConversion = async () => {
     const reading = mirrorText(mirror);
-    const segments = live.reading === reading && live.segments.length ? live.segments : await active.convert(reading);
+    const segments = live.reading === reading && live.segments.length ? live.segments : await active.convert(reading, undefined, direct.tail);
     if (reading !== mirrorText(mirror)) return;
     debouncer.cancel();
     conv = toConversion(reading, segments);
@@ -407,7 +408,7 @@ export const createIme = ({
   const resizeCurrent = async (delta) => {
     const c = conv;
     const lengths = c.segments.map((s) => len(s.reading));
-    const segments = await active.resize(c.reading, lengths, c.cur, delta);
+    const segments = await active.resize(c.reading, lengths, c.cur, delta, direct.tail);
     if (conv !== c) return;
     const next = toConversion(c.reading, segments);
     // Keep the choices of the segments before the current one.

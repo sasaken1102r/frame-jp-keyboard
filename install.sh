@@ -8,8 +8,13 @@
 #                                       keyboard stays, and the microphone offers the download again
 #
 # Files are taken from this directory: either the repository layout (dist/bundle.js,
-# injector/frame_jp_keyboard_injector.py, injector/frame_jp_voice.py, contrib/frame-jp-keyboard.service,
+# injector/*.py, contrib/frame-jp-keyboard.service,
 # vendor/frame-updater/...) or all of them side by side (the release archive).
+#
+# Kana-kanji conversion (Mozc and a small language model, about 89 MB) is an archive of its own, so that
+# updates stay small: fetch-convert.sh downloads it when $share_dir/convert does not have it yet (an
+# archive lying next to this script is used instead). Without it the keyboard converts with the system's
+# libanthy, and the service tries the download again by itself.
 #
 # Installing or updating never touches $share_dir/voice: the voice input files (the speech runtime and
 # its models) are downloaded from the keyboard by those who use it, and stay across updates.
@@ -61,6 +66,8 @@ fi
 bundle=$(find_file "$here/dist/bundle.js" "$here/bundle.js")
 injector=$(find_file "$here/injector/frame_jp_keyboard_injector.py" "$here/frame_jp_keyboard_injector.py")
 voice_python=$(find_file "$here/injector/frame_jp_voice.py" "$here/frame_jp_voice.py")
+mozc_python=$(find_file "$here/injector/frame_jp_mozc.py" "$here/frame_jp_mozc.py")
+fetch_convert=$(find_file "$here/injector/fetch-convert.sh" "$here/fetch-convert.sh")
 service=$(find_file "$here/contrib/$unit" "$here/$unit")
 update_script=$(find_file "$here/vendor/frame-updater/frame-update.sh" "$here/frame-update.sh")
 update_python=$(find_file "$here/vendor/frame-updater/python/frame_update.py" "$here/frame_update.py")
@@ -79,19 +86,23 @@ if ! python3 -c 'import aiohttp' 2>/dev/null; then
     exit 1
 fi
 
-# Kana-kanji conversion runs in the injector with libanthy (the library ibus-anthy uses too).
-if ! python3 -c 'import ctypes; ctypes.CDLL("libanthy.so.0")' 2>/dev/null; then
-    echo "warning: libanthy.so.0 not found; the keyboard will type hiragana without conversion." >&2
-fi
-
 mkdir -p "$share_dir" "$unit_dir" "$app_config_dir"
+if ! sh "$fetch_convert" "$share_dir" "$here"; then
+    echo "warning: the conversion files could not be installed. The keyboard converts with the system's" >&2
+    echo "libanthy (much less accurate) until it gets them; it tries again by itself while it runs." >&2
+    if ! python3 -c 'import ctypes; ctypes.CDLL("libanthy.so.0")' 2>/dev/null; then
+        echo "warning: libanthy.so.0 not found either: it types hiragana without conversion." >&2
+    fi
+fi
 cp "$bundle" "$share_dir/bundle.js"
 cp "$injector" "$share_dir/frame_jp_keyboard_injector.py"
 cp "$voice_python" "$share_dir/frame_jp_voice.py"
+cp "$mozc_python" "$share_dir/frame_jp_mozc.py"
+cp "$fetch_convert" "$share_dir/fetch-convert.sh"
 cp "$update_script" "$share_dir/frame-update.sh"
 cp "$update_python" "$share_dir/frame_update.py"
-chmod 644 "$share_dir/bundle.js" "$share_dir/frame_update.py" "$share_dir/frame_jp_voice.py"
-chmod 755 "$share_dir/frame_jp_keyboard_injector.py" "$share_dir/frame-update.sh"
+chmod 644 "$share_dir/bundle.js" "$share_dir/frame_update.py" "$share_dir/frame_jp_voice.py" "$share_dir/frame_jp_mozc.py"
+chmod 755 "$share_dir/frame_jp_keyboard_injector.py" "$share_dir/frame-update.sh" "$share_dir/fetch-convert.sh"
 if [ -n "$version_file" ]; then
     cp "$version_file" "$share_dir/VERSION"
     chmod 644 "$share_dir/VERSION"

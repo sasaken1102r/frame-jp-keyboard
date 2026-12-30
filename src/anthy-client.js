@@ -1,4 +1,6 @@
-// Kana-kanji conversion served by the injector (Python + libanthy) through a CDP binding.
+// Kana-kanji conversion served by the injector through a CDP binding: Mozc and a small language
+// model (injector/frame_jp_mozc.py), or libanthy when those are missing. The names say anthy because
+// it came first; the requests are the same for both.
 //
 // The injector adds the binding `fjkAnthy` to SharedJSContext (Runtime.addBinding). We call it with
 // a JSON request carrying an id; the injector answers by evaluating `__fjkAnthyReply(reply)`. Every
@@ -18,8 +20,8 @@ export const REPLY_NAME = '__fjkAnthyReply';
 
 /**
  * @typedef {object} ConversionBackend
- * @property {(reading: string, lengths?: number[]) => Promise<Segment[]>} convert - Convert a reading (optionally with segment lengths)
- * @property {(reading: string, lengths: number[], index: number, delta: number) => Promise<Segment[]>} resize - Resize one segment by ±1
+ * @property {(reading: string, lengths?: number[], context?: string) => Promise<Segment[]>} convert - Convert a reading (optionally with segment lengths and the text before it)
+ * @property {(reading: string, lengths: number[], index: number, delta: number, context?: string) => Promise<Segment[]>} resize - Resize one segment by ±1
  * @property {(reading: string) => Promise<string[]>} predict - Predictions (learned history)
  * @property {(c: {reading: string, lengths: number[], choices: number[], texts: string[]}) => Promise<boolean>} commit - Learn a conversion
  * @property {(p: {reading: string, index: number, text: string}) => Promise<boolean>} commitPrediction - Learn a picked prediction
@@ -119,22 +121,24 @@ export const createAnthyClient = ({ warn = () => {}, timeoutMs = 4000, scope = g
      * Convert a reading.
      * @param {string} reading - Hiragana reading
      * @param {number[]} [lengths] - Segment lengths to restore (from an earlier conversion)
+     * @param {string} [context] - Text right before the reading, as far as we know it
      * @returns {Promise<Segment[]>} Segments
      * @example
      * await convert('きょうはいいてんき')
      */
-    convert: async (reading, lengths) => (await request('convert', { reading, lengths })).segments,
+    convert: async (reading, lengths, context) => (await request('convert', { reading, lengths, context })).segments,
     /**
      * Resize one segment by one character.
      * @param {string} reading - Reading
      * @param {number[]} lengths - Current segment lengths
      * @param {number} index - Segment to resize
      * @param {number} delta - -1 (shorter) or +1 (longer)
+     * @param {string} [context] - Text right before the reading, as far as we know it
      * @returns {Promise<Segment[]>} New segments
      * @example
      * await resize('きょうはいいてんき', [3, 3, 3], 0, 1)
      */
-    resize: async (reading, lengths, index, delta) => (await request('resize', { reading, lengths, index, delta })).segments,
+    resize: async (reading, lengths, index, delta, context) => (await request('resize', { reading, lengths, index, delta, context })).segments,
     /**
      * Predictions for a reading.
      * @param {string} reading - Reading

@@ -9,7 +9,7 @@ import { createComposer } from '../src/composer.js';
  * and learned (the chosen candidate comes first next time), like anthy.
  * @param {Record<string, string[]|[string, string[]][]>} [dict] - Conversions
  * @param {Record<string, string[]>} [predictions] - Predictions by reading
- * @returns {object} Backend with `calls`, `commits`, `delay` and `fail`
+ * @returns {object} Backend with `calls`, `commits`, `contexts`, `delay` and `fail`
  * @example
  * mockBackend({ かんじ: ['漢字', '感じ'] })
  */
@@ -18,6 +18,7 @@ const mockBackend = (dict = {}, predictions = {}) => {
   const backend = {
     calls: [],
     commits: [],
+    contexts: [],
     delay: 0,
     fail: false,
   };
@@ -76,12 +77,14 @@ const mockBackend = (dict = {}, predictions = {}) => {
     });
   };
   Object.assign(backend, {
-    convert: async (reading, lengths) => {
+    convert: async (reading, lengths, context) => {
       backend.calls.push(['convert', reading]);
+      backend.contexts.push(context);
       await pause();
       return segmentsFor(reading, lengths);
     },
-    resize: async (reading, lengths, index, delta) => {
+    resize: async (reading, lengths, index, delta, context) => {
+      backend.contexts.push(context);
       backend.calls.push(['resize', reading, index, delta]);
       await pause();
       const next = [...lengths];
@@ -154,6 +157,21 @@ const setup = (engine, options = {}) => {
     },
   };
 };
+
+test('conversions carry the text typed right before the reading', async () => {
+  const backend = mockBackend({ くすりが: ['薬が'], きく: ['効く', '聞く'] });
+  const { ime, out, fire } = setup(backend);
+  ime.kanaText('くすりが');
+  await fire();
+  await ime.space();
+  await ime.enter();
+  assert.deepEqual(out, [{ text: '薬が' }]);
+  ime.kanaText('きく');
+  await fire();
+  await ime.space();
+  await ime.arrow('left');
+  assert.deepEqual(backend.contexts, ['', '薬が', '薬が']);
+});
 
 const SENTENCE = { きょうはいいてんき: [['きょうは', ['今日は', '京は']], ['いいてんき', ['いい天気']]] };
 

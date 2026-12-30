@@ -20,7 +20,7 @@ export const KANA_KEYS = Object.freeze({
   ya: { label: 'や', flick: ['や', '「', 'ゆ', '」', 'よ'], toggle: ['や', 'ゆ', 'よ', 'ゃ', 'ゅ', 'ょ'] },
   ra: { label: 'ら', flick: ['ら', 'り', 'る', 'れ', 'ろ'], toggle: ['ら', 'り', 'る', 'れ', 'ろ'] },
   wa: { label: 'わ', flick: ['わ', 'を', 'ん', 'ー', '～'], toggle: ['わ', 'を', 'ん', 'ゎ', 'ー', '～'] },
-  punct: { label: '、。?!', flick: ['、', '。', '？', '！', null], toggle: ['、', '。', '？', '！'] },
+  punct: { label: '、。?!', flick: ['、', '。', '？', '！', '…'], toggle: ['、', '。', '？', '！', '…'] },
 });
 
 /**
@@ -31,7 +31,7 @@ export const KANA_KEYS = Object.freeze({
  * @example
  * getFlickChar('ka', 'up') // "く"
  * getFlickChar('wa', 'down') // "～"
- * getFlickChar('punct', 'down') // null
+ * getFlickChar('punct', 'down') // "…"
  */
 export const getFlickChar = (keyId, direction) => {
   const key = KANA_KEYS[keyId];

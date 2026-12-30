@@ -129,9 +129,19 @@ UKACD の許諾文にある「if The UK Advanced Cryptics Dictionary is used in 
 | 大きさ | 323,258,208 バイト | 1,238,624 バイト |
 | SHA-256 | `3d302912d2d61db4de9af715f36223272f968001694c5151c7d618ad4929614f` | `2fc312514e5fc4fa4ffd02b25c76a4853fa4130e8fb9777d01502183b01238cb` |
 
+## かな漢字変換（install.sh が最初に取ってくるもの）
+
+`install.sh` が、このリポジトリの GitHub のリリース `convert-runtime-1` のアセット `frame-jp-keyboard-convert-runtime-1-aarch64.tar.gz` を取ってきて、`~/.local/share/frame-jp-keyboard/convert/` に置く。作り方は `scripts/build-convert-runtime.sh`。アーカイブには、それぞれのライセンスの全文か表示を一緒に入れている。
+
+| もの | 元 | ライセンス | アーカイブの中の表示 |
+|---|---|---|---|
+| `fjk-convert`（Mozc の変換エンジンと辞書を静的にリンク） | [google/mozc](https://github.com/google/mozc) 3.35.6354（commit `0136c35782536cb43d710575c311cd4185982738`） | BSD-3-Clause。辞書は IPAdic（NAIST のライセンス）、沖縄辞書（パブリックドメイン）ほか。Abseil（Apache-2.0）、Protocol Buffers（BSD-3-Clause）などを含む | `LICENSE.mozc`、`LICENSE.mozc-dictionary`、`CREDITS.mozc.html` |
+| `fjk-rank`（llama.cpp と ggml を静的にリンク） | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) b13810（commit `2bbde6cd123cb9e344cb7fe4f58746c7f28a204d`） | MIT | `LICENSE.llama.cpp` |
+| `zenz-v3.2-small-Q5_K_M.gguf`（かな漢字変換用の言語モデル。手を加えていない） | Keita Miwa さんの [Miwa-Keita/zenz-v3.2-small-gguf](https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf)（rev `ef3e66e3665fe6a19598e6578e9b88a994b647fd`） | **CC BY-SA 4.0**（このファイルだけにかかり、プログラムのコードには及ばない） | `NOTICE.zenz` |
+
 ## 実行時に使うもの（同梱しない）
 
 以下は Steam Frame に最初から入っているものを実行時に呼び出すだけで、このプロジェクトには含めていない（再配布していない）。
 
-- **Anthy**（libanthy、かな漢字変換）: LGPL-2.1-or-later。辞書データの一部は GPL-2.0-or-later。差し込み役（Python）が実行時に `libanthy.so.0` を読み込んで使う。
+- **Anthy**（libanthy、上の変換のファイルが無いときのかな漢字変換）: LGPL-2.1-or-later。辞書データの一部は GPL-2.0-or-later。差し込み役（Python）が実行時に `libanthy.so.0` を読み込んで使う。
 - **Python 3** と **aiohttp**（差し込み役の実行環境）: それぞれ PSF License と Apache-2.0。

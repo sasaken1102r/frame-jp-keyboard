@@ -1,0 +1,11 @@
+# fjk-rank only; fjk-convert is built with Bazel inside Mozc (see scripts/build-convert-runtime.sh).
+cmake_minimum_required(VERSION 3.20)
+project(fjk_rank CXX C)
+set(CMAKE_CXX_STANDARD 17)
+set(LLAMA_CPP_DIR "" CACHE PATH "llama.cpp checkout")
+foreach(option TESTS TOOLS EXAMPLES SERVER COMMON)
+    set(LLAMA_BUILD_${option} OFF CACHE BOOL "" FORCE)
+endforeach()
+add_subdirectory(${LLAMA_CPP_DIR} llama EXCLUDE_FROM_ALL)
+add_executable(fjk-rank fjk_rank.cpp)
+target_link_libraries(fjk-rank PRIVATE llama)

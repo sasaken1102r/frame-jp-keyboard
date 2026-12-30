@@ -2,7 +2,7 @@
 
 Steam Frame の VR キーボードに、スマホでおなじみの**12 キーのフリック入力**、**かな漢字変換**、**英単語の候補つきの QWERTY**、**音声入力**を重ねて表示する。Steam のファイルは書き換えない。Steam クライアントの中（SharedJSContext）に Chrome DevTools Protocol で JS を差し込んで動かす。
 
-- 変換には、本体に入っている anthy（libanthy）を差し込み役（Python）から直接使う。IBus は使わないので、純正キーボードの状態には触らない。学習データ（`~/.anthy`）は純正キーボードと共有する。
+- 変換には、Mozc（Google 日本語入力のオープンソース版）と、小さな言語モデル zenz を使う。Mozc が候補を出し、zenz がその中から文に合うもの（「薬がよく**効く**」と「話をよく**聞く**」など）を選ぶ。どちらも Frame の中だけで動き、入力した文字は外へ送らない。IBus は使わないので、純正キーボードの状態には触らない。
 - 自作キーボードで足りないときは、いつでも純正キーボードに切り替えられる。
 
 > **非公式のツールです。** Valve とは関係ありません。Steam の非公開の仕組みに頼っているので、Steam の更新で動かなくなることがあります。自己責任で使ってください（下の「注意」を読んでください）。
@@ -57,7 +57,8 @@ cd frame-jp-keyboard
 ./install.sh --remove-voice-model  # 音声入力のファイル（約 330 MB）だけ消す（キーボードは残る）
 ```
 
-- 置き場所: `~/.local/share/frame-jp-keyboard/`（bundle.js と差し込み役、更新用の frame-update.sh。音声入力を使うと、その下の `voice/` にモデルなど）、`~/.config/systemd/user/frame-jp-keyboard.service`、`~/.config/frame-jp-keyboard/install-args`（更新のときに使う）
+- 置き場所: `~/.local/share/frame-jp-keyboard/`（bundle.js と差し込み役、更新用の frame-update.sh。かな漢字変換の `convert/` と学習データの `mozc/`。音声入力を使うと `voice/` にモデルなど）、`~/.config/systemd/user/frame-jp-keyboard.service`、`~/.config/frame-jp-keyboard/install-args`（更新のときに使う）
+- かな漢字変換のファイル（約 89 MB）は、`install.sh` が最初の 1 回だけこのリポジトリのリリース `convert-runtime-1` から取ってくる（SHA-256 が合うものだけを使う。更新のたびには取らない）。ネットにつながらないときは、リリースの `frame-jp-keyboard-convert-runtime-1-aarch64.tar.gz` を `install.sh` と同じフォルダーに置けばそれを使う。取れなかったときは、本体に入っている anthy で変換しながら（精度はかなり落ちる）、動いている間に自動で取り直す。取れたらその場で切り替わる。
 - Steam が起動するたびに、サービスが自動で差し込む。
 
 ## 使い方
@@ -104,7 +105,8 @@ __fjk.setEnabled(true);              // 自作キーボードのオン／オフ
 ## うまく動かないとき
 
 - **ログを見る**: `journalctl --user -u frame-jp-keyboard -f`。JS 側のログは `[fjk]` 付きで出る。
-  - `libanthy loaded` と `conversion ready` … 変換が使える。
+  - `mozc started (with the language model)` と `conversion ready` … 変換が使える。
+  - `libanthy loaded` … 変換のファイルが無いか動かないので、本体の anthy で変換している（精度が低い）。取れていないだけなら、動いている間に自動で取り直す（30 秒後、そのあとは間隔を空けて。`could not get the conversion files` に理由が出る）。すぐ取り直すには `./install.sh` をもう一度実行する。
   - `conversion backend unavailable` / `libanthy unavailable` … 変換が使えないので、ひらがなをそのまま入力している（候補の欄に「変換なし」と出る）。
 - **差し直す**: `python3 ~/.local/share/frame-jp-keyboard/frame_jp_keyboard_injector.py --once`。古いものを外してから新しいものを入れる。
 - **その場で外す**: CDP コンソールで `__fjk.uninstall()`。ただしサービスが動いていると、数秒後にまた差し込まれる。止めるなら `systemctl --user stop frame-jp-keyboard` のあとに `__fjk.uninstall()`。完全に消すなら `./install.sh --uninstall` のあと Steam を再起動する。
@@ -125,9 +127,9 @@ __fjk.setEnabled(true);              // 自作キーボードのオン／オフ
 - Steam の画面の中で自作の JavaScript を動かしますが、使うのは開発者モードのときだけ Valve 自身が開くデバッグ用の口（`127.0.0.1:8080`、Chrome DevTools Protocol）だけで、ディスク上の Steam のファイルは一切書き換えません。とはいえ、[Steam 利用規約](https://store.steampowered.com/subscriber_agreement/?l=japanese)には、これに当てはまり得る条項が 2 つあります。**2.G** は、Steam のソフトウェアやコンテンツのリバースエンジニアリング・複製・改変などを、「適用される法律に基づき別途許可される場合を除き」禁じています。**4.B** は、「Valve が別途許可しない限り」Steam の実行プロセスを改ざんしないこと、認められていないサードパーティソフトウェアで Steam のプロセスや UI とやり取り・制御しないことに同意する、としています。同じ仕組みの Decky Loader などは広く使われていますが、Valve が公式に認めたものではありません。**使うかどうかはご自身で判断してください。**
 - 無保証です（LICENSE を参照）。**このソフトウェアの使用によって生じたいかなる損害（本体やアカウントに関するものを含む）についても、作者は一切の責任を負いません。**
 - Steam の非公開の中身（SharedJSContext の内部オブジェクト、`VirtualKeyboardManager`、`SteamClient.OpenVR`、`SteamClient.Input`）に頼っている。**Steam クライアントの更新で動かなくなることがある**。そのときは何もしないで純正キーボードに戻るように作ってあるので、ログを見て対応する。
-- anthy の学習データは純正キーボード（ibus-anthy）と同じファイルを使う。anthy はロックファイルと差分ファイルで複数のプロセスからの書き込みを扱う作りなので、同時に使っても壊れない。
-- 変換で選んだ候補は anthy が学習する（純正キーボードで変換したときと同じ）。候補を出すための変換（打つたびの自動変換）では学習しない。
-- 予測は anthy の機能で、前に確定した言葉しか出ない（スマホの IME のような辞書ベースの予測は無い）。
+- 確定した言葉は Mozc が学習する（`~/.local/share/frame-jp-keyboard/mozc/`。更新しても残り、`--uninstall` で消える）。前の版まで使っていた anthy の学習データ（`~/.anthy`、純正キーボードと共通）は引き継がない。候補を出すための変換（打つたびの自動変換）では学習しない。
+- 前に選んだ候補は上に来やすくなるが、文に明らかに合わないときは、文に合うほうを優先する。
+- zenz に渡すのは、いま打っている読みと、その直前にこのキーボードで打った文字（最大 40 文字）だけ。入力先の文章は読まない。
 - 更新を確かめるため、サービスが GitHub（`api.github.com`。更新するときは `github.com` とダウンロード先の `githubusercontent.com` も）に接続する。送るのは接続元の IP アドレスと curl の標準のヘッダだけで、入力した文字や本体・アカウントを識別する情報は送らない（最初の確認は、入れたあとの起動時）。入れるのは SHA256SUMS が付いていて、中身のハッシュが合うリリースだけ。SHA256SUMS は同じリリースに付けたもので、ダウンロードの破損を防ぐためのもの。署名ではないので、作者の GitHub アカウントが乗っ取られた場合までは防げない。更新では、リリースに入っている install.sh を実行する。表示の言語は `~/.steam/registry.vdf` の言語設定を読むだけで、書き換えない。Valve のサービスには接続しない。
 - 音声入力の声は、Frame の中だけで文字にする。音声は保存も送信もせず、聞き取った文字もログに出さない。ネットにつなぐのは、はじめのダウンロードのときだけ。取ってくるのは、認識のモデルと声の区切りを見つけるモデル（Hugging Face から、版を固定）と、それを動かす speech.cpp の実行ファイル（このリポジトリの GitHub のリリース `voice-runtime-1` から）。どれも SHA-256 が合うものだけを使う。ライセンスは `THIRD_PARTY_LICENSES.md`。
 - 英単語の一覧は 12dicts 6.0.2（Alan Beale）から作った（`data/12dicts-6.0.2/`、作り直しは `npm run words`）。使ったリストは AGID（Kevin Atkinson）に依存しているのでパブリックドメインではなく、AGID・WordNet 1.6・UK Advanced Cryptics Dictionary の著作権表示を残す条件つき（再配布・改変は自由）。全文は `THIRD_PARTY_LICENSES.md`。
@@ -137,12 +139,14 @@ __fjk.setEnabled(true);              // 自作キーボードのオン／オフ
 ```sh
 npm install
 npm test          # 単体テスト
+python3 test/test_mozc.py  # 変換の差し込み役の側のテスト
 npm run build     # dist/bundle.js を作る（配布用に圧縮）
 npm run build -- --debug  # 調査用: 読みやすい未圧縮の bundle.js を作る
 npm run package   # テストとビルドのあと、dist/frame-jp-keyboard-<バージョン>.tar.gz と dist/SHA256SUMS を作る
 ```
 
 - ビルドは PC（Node.js）で行う。本体では Python 3（aiohttp。SteamOS に入っている）で差し込み役が動くだけ。
+- かな漢字変換の実行ファイルは `converter/` にソースがあり、x86_64 の Linux（WSL でよい）で `scripts/build-convert-runtime.sh` を実行して作る。変えたときは `RUNTIME_REV` を上げ、`injector/fetch-convert.sh` の `rev` と `sha256` を合わせて、アーカイブをリリース `convert-runtime-<番号>` に付ける（`/releases/latest` に出ないよう `--latest=false` で）。
 - リリースには、アーカイブと一緒に `dist/SHA256SUMS` も付ける（無いと点からの更新で入れられない）。
 - `vendor/frame-updater/` は、同じ作者の frame-updater リポジトリ（非公開）の写しで、この写し自体は本プロジェクトの MIT ライセンスで配る。`cpp/` は他のアプリ用で、ここでは使わない。手で直さず、あちらの `sync.sh` で取り込み直す（`npm run package` が `MANIFEST.sha256` と照合する）。
 - 開発中に Steam の中身を調べたメモやファイルは `research/`（Steam 内部の調査メモ置き場・非公開）に置く。`.gitignore` で除外していて**コミットしない**。
