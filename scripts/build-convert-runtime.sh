@@ -24,6 +24,10 @@ llama_commit=2bbde6cd123cb9e344cb7fe4f58746c7f28a204d     # b13810
 model_file=zenz-v3.2-small-Q5_K_M.gguf
 model_url=https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/ef3e66e3665fe6a19598e6578e9b88a994b647fd/ggml-model-Q5_K_M.gguf
 model_sha256=29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673
+bazelisk_url=https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64
+bazelisk_sha256=37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1
+cmake_url=https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz
+cmake_sha256=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf
 max_glibc=2.36
 
 if [ "$(uname -sm)" != "Linux x86_64" ]; then
@@ -43,19 +47,22 @@ checkout() { # url commit directory
 }
 checkout https://github.com/google/mozc.git "$mozc_commit" "$work/mozc"
 checkout https://github.com/ggml-org/llama.cpp.git "$llama_commit" "$work/llama.cpp"
-if [ ! -x "$work/tools/bazelisk" ]; then
-    curl -fsSL -o "$work/tools/bazelisk" https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64
-    chmod +x "$work/tools/bazelisk"
-fi
-if [ ! -x "$work/tools/cmake/bin/cmake" ]; then
-    mkdir -p "$work/tools/cmake"
-    curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz \
-        | tar xz --strip-components=1 -C "$work/tools/cmake"
-fi
-if ! echo "$model_sha256  $work/$model_file" | sha256sum -c --status 2>/dev/null; then
-    curl -fL --progress-bar -o "$work/$model_file" "$model_url"
-    echo "$model_sha256  $work/$model_file" | sha256sum -c
-fi
+# Have a file with this SHA-256: checked on every run, downloaded again when it is missing or differs.
+fetch() { # url sha256 file
+    if ! echo "$2  $3" | sha256sum -c --status 2>/dev/null; then
+        rm -f "$3" "$3.part"
+        curl -fsSL -o "$3.part" "$1"
+        echo "$2  $3.part" | sha256sum -c --quiet
+        mv "$3.part" "$3"
+    fi
+}
+fetch "$bazelisk_url" "$bazelisk_sha256" "$work/tools/bazelisk"
+chmod +x "$work/tools/bazelisk"
+fetch "$cmake_url" "$cmake_sha256" "$work/tools/cmake.tar.gz"
+rm -rf "$work/tools/cmake" # always unpacked from the checked archive
+mkdir -p "$work/tools/cmake"
+tar -xzf "$work/tools/cmake.tar.gz" --strip-components=1 -C "$work/tools/cmake"
+fetch "$model_url" "$model_sha256" "$work/$model_file"
 
 # --- fjk-convert: built inside the Mozc tree, with Zig as the cross toolchain -----------------
 mkdir -p "$work/mozc/src/fjk" "$HOME/.cache/zig"
